@@ -15,7 +15,9 @@ export interface Player {
   group_detail?: Group | null
   is_online: boolean
   last_seen: string | null
-  last_status: Record<string, any>
+  last_status: Record<string, unknown>
+  tailscale_ip: string | null
+  tailscale_enabled: boolean
   created_at: string
 }
 
@@ -161,12 +163,55 @@ export interface CctvConfig {
   created_at: string
 }
 
+export interface TailscaleSettings {
+  tailscale_enabled: boolean
+  has_authkey: boolean
+  fm_tailscale_ip: string
+  detected_ip: string
+  status: 'connected' | 'disconnected' | 'not_installed'
+}
+
+export interface PlayerUpdateCheckResult {
+  current_version: string
+  current_sha: string
+  latest_sha: string
+  latest_version: string
+  update_available: boolean
+  error?: string
+}
+
 export interface DeployTask {
   id: string
   name: string
-  asset_data: Record<string, any>
+  asset_data: Record<string, unknown>
   target_players: string[]
   status: 'pending' | 'running' | 'completed' | 'failed'
   progress: Record<string, { status: string; name: string; error?: string }>
   created_at: string
+}
+
+export interface ProvisionStep {
+  step: number
+  name: string
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped'
+  message: string
+  timestamp: string
+}
+
+export interface ProvisionTask {
+  id: string
+  ip_address: string
+  ssh_user: string
+  ssh_port: number
+  player_name: string
+  status: 'pending' | 'running' | 'success' | 'failed'
+  current_step: number
+  total_steps: number
+  steps: ProvisionStep[]
+  error_message: string
+  log_output: string
+  player_id: string | null
+  player_name_result: string | null
+  created_at: string
+  updated_at: string
 }

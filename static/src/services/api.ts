@@ -1,4 +1,4 @@
-import type { Player, Group, PlayerInfo, PlayerAsset, DeployTask, MediaFile, MediaFolder, PlaybackLogResponse, PlaybackStatsResponse, ScheduleSlot, ScheduleSlotItem, ScheduleStatus, CctvConfig } from '@/types'
+import type { Player, Group, PlayerInfo, PlayerAsset, DeployTask, MediaFile, MediaFolder, PlaybackLogResponse, PlaybackStatsResponse, ScheduleSlot, ScheduleSlotItem, ScheduleStatus, CctvConfig, PlayerUpdateCheckResult, ProvisionTask, TailscaleSettings } from '@/types'
 
 const BASE_URL = '/api'
 
@@ -7,10 +7,10 @@ function getCsrfToken(): string {
   return match ? match[1] : ''
 }
 
-async function apiRequest<T = any>(
+async function apiRequest<T = unknown>(
   method: string,
   url: string,
-  data?: Record<string, any> | FormData,
+  data?: Record<string, unknown> | FormData,
 ): Promise<T> {
   const headers: Record<string, string> = {
     'X-CSRFToken': getCsrfToken(),
@@ -92,32 +92,36 @@ export const players = {
     return apiRequest<PlayerAsset[]>('GET', `/players/${id}/assets/`)
   },
 
-  updateAsset(playerId: string, assetId: string, data: Partial<PlayerAsset>): Promise<any> {
+  updateAsset(playerId: string, assetId: string, data: Partial<PlayerAsset>): Promise<PlayerAsset> {
     return apiRequest('PATCH', `/players/${playerId}/asset-update/`, { asset_id: assetId, ...data })
   },
 
-  deleteAsset(playerId: string, assetId: string): Promise<any> {
+  deleteAsset(playerId: string, assetId: string): Promise<{ success: boolean }> {
     return apiRequest('POST', `/players/${playerId}/asset-delete/`, { asset_id: assetId })
   },
 
-  createAsset(playerId: string, data: Record<string, any>): Promise<any> {
+  createAsset(playerId: string, data: Record<string, unknown>): Promise<PlayerAsset> {
     return apiRequest('POST', `/players/${playerId}/asset-create/`, data)
   },
 
-  deployContent(playerId: string, mediaFileId: string, overrides?: Record<string, any>): Promise<any> {
+  deployContent(playerId: string, mediaFileId: string, overrides?: Record<string, unknown>): Promise<PlayerAsset> {
     return apiRequest('POST', `/players/${playerId}/asset-upload/`, { media_file_id: mediaFileId, ...overrides })
   },
 
-  getSettings(id: string): Promise<Record<string, any>> {
+  getSettings(id: string): Promise<Record<string, unknown>> {
     return apiRequest('GET', `/players/${id}/device-settings/`)
   },
 
-  saveSettings(id: string, data: Record<string, any>): Promise<any> {
+  saveSettings(id: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
     return apiRequest('PATCH', `/players/${id}/device-settings/`, data)
   },
 
   playbackControl(id: string, command: 'next' | 'previous'): Promise<{ success: boolean }> {
     return apiRequest('POST', `/players/${id}/playback-control/`, { command })
+  },
+
+  nowPlaying(id: string): Promise<{ asset_id: string; asset_name: string; mimetype: string; started_at: string } | null> {
+    return apiRequest('GET', `/players/${id}/now-playing/`)
   },
 
   reboot(id: string): Promise<{ success: boolean }> {
@@ -146,6 +150,14 @@ export const players = {
       if (!res.ok) throw new Error('Screenshot failed')
       return res.blob()
     }).then((blob) => URL.createObjectURL(blob))
+  },
+
+  updateCheck(id: string): Promise<PlayerUpdateCheckResult> {
+    return apiRequest<PlayerUpdateCheckResult>('GET', `/players/${id}/update-check/`)
+  },
+
+  triggerUpdate(id: string): Promise<{ success: boolean }> {
+    return apiRequest<{ success: boolean }>('POST', `/players/${id}/update/`)
   },
 }
 
@@ -357,11 +369,11 @@ export const cctv = {
     return apiRequest<CctvConfig>('GET', `/cctv/${id}/`)
   },
 
-  create(data: Record<string, any>): Promise<CctvConfig> {
+  create(data: Record<string, unknown>): Promise<CctvConfig> {
     return apiRequest<CctvConfig>('POST', '/cctv/', data)
   },
 
-  update(id: string, data: Record<string, any>): Promise<CctvConfig> {
+  update(id: string, data: Record<string, unknown>): Promise<CctvConfig> {
     return apiRequest<CctvConfig>('PUT', `/cctv/${id}/`, data)
   },
 
@@ -383,6 +395,20 @@ export const cctv = {
 
   requestStart(id: string): Promise<{ success: boolean; status: string }> {
     return apiRequest('POST', `/cctv/${id}/request-start/`)
+  },
+}
+
+export const provision = {
+  create(data: { ip_address: string; ssh_user?: string; ssh_password: string; ssh_port?: number; player_name?: string }): Promise<ProvisionTask> {
+    return apiRequest<ProvisionTask>('POST', '/provision/', data)
+  },
+
+  get(taskId: string): Promise<ProvisionTask> {
+    return apiRequest<ProvisionTask>('GET', `/provision/${taskId}/`)
+  },
+
+  retry(taskId: string, sshPassword: string): Promise<ProvisionTask> {
+    return apiRequest<ProvisionTask>('POST', `/provision/${taskId}/retry/`, { ssh_password: sshPassword })
   },
 }
 
@@ -413,5 +439,13 @@ export const system = {
 
   updateSettings(data: { auto_update: boolean }): Promise<{ auto_update: boolean }> {
     return apiRequest('PATCH', '/system/settings/', data)
+  },
+
+  getTailscale(): Promise<TailscaleSettings> {
+    return apiRequest<TailscaleSettings>('GET', '/system/tailscale/')
+  },
+
+  updateTailscale(data: Record<string, unknown>): Promise<TailscaleSettings> {
+    return apiRequest<TailscaleSettings>('PATCH', '/system/tailscale/', data)
   },
 }

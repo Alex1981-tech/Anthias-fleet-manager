@@ -1,4 +1,5 @@
 import json
+import logging
 
 from django.conf import settings
 from django.contrib import admin
@@ -13,11 +14,14 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+logger = logging.getLogger(__name__)
+
 from fleet_manager.system_views import (
     system_settings,
     system_update,
     system_update_check,
     system_version,
+    tailscale_settings,
 )
 
 
@@ -74,7 +78,7 @@ def cctv_player_view(request, config_id):
         try:
             start_stream(str(config.id))
         except Exception:
-            pass
+            logger.warning('Failed to auto-start CCTV stream %s', config_id, exc_info=True)
     return render(request, 'cctv_player.html', {
         'config_id': str(config.id),
         'config_name': config.name,
@@ -93,6 +97,7 @@ urlpatterns = [
     path('api/system/update-check/', system_update_check),
     path('api/system/update/', system_update),
     path('api/system/settings/', system_settings),
+    path('api/system/tailscale/', tailscale_settings),
     path('api/', include('players.urls')),
     path('api/', include('deploy.urls')),
     re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT}),

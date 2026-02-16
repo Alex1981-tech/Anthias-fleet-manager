@@ -1,6 +1,9 @@
 import logging
 from datetime import timedelta
 
+import requests as http_requests
+from django.conf import settings
+from django.core.cache import cache
 from django.db import IntegrityError
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
@@ -16,6 +19,63 @@ from .serializers import GroupSerializer, PlaybackLogSerializer, PlayerListSeria
 from .services import AnthiasAPIClient, PlayerConnectionError
 
 logger = logging.getLogger(__name__)
+
+PLAYER_VERSION_CACHE_KEY = 'player:latest_version'
+PLAYER_VERSION_CACHE_TTL = 300  # 5 minutes
+PLAYER_GHCR_REPO = 'alex1981-tech/anthias-server'
+
+
+def _get_latest_player_version():
+    """Query GHCR OCI registry for the latest player SHA tag. Cached 5 min.
+
+    Uses the anonymous token endpoint + tags/list API which works
+    without authentication for public/org-visible packages.
+    """
+    cached = cache.get(PLAYER_VERSION_CACHE_KEY)
+    if cached:
+        return cached
+
+    image_name = PLAYER_GHCR_REPO  # alex1981-tech/anthias-server
+    try:
+        # Step 1: get anonymous bearer token
+        token_resp = http_requests.get(
+            f'https://ghcr.io/token?scope=repository:{image_name}:pull',
+            timeout=10,
+        )
+        if token_resp.status_code != 200:
+            return {'sha': '', 'error': f'Token endpoint returned {token_resp.status_code}'}
+        token = token_resp.json().get('token', '')
+
+        # Step 2: list tags
+        tags_resp = http_requests.get(
+            f'https://ghcr.io/v2/{image_name}/tags/list',
+            headers={'Authorization': f'Bearer {token}'},
+            timeout=10,
+        )
+        if tags_resp.status_code != 200:
+            return {'sha': '', 'error': f'Tags API returned {tags_resp.status_code}'}
+
+        tags = tags_resp.json().get('tags', [])
+        # Collect SHA tags and version tags (last in list = newest)
+        latest_sha = ''
+        latest_version = ''
+        for tag in tags:
+            if not tag.endswith('-pi4-64') or 'latest' in tag:
+                continue
+            name = tag.replace('-pi4-64', '')
+            if name.startswith('v') and '.' in name:
+                latest_version = name  # e.g. "v1.0.0" — last wins
+            else:
+                latest_sha = name  # e.g. "abc1234" — last wins
+
+        if latest_sha or latest_version:
+            result = {'sha': latest_sha, 'version': latest_version}
+            cache.set(PLAYER_VERSION_CACHE_KEY, result, PLAYER_VERSION_CACHE_TTL)
+            return result
+        return {'sha': '', 'version': '', 'error': 'No tags found'}
+    except Exception as e:
+        logger.warning('Failed to check GHCR for player version: %s', e)
+        return {'sha': '', 'error': str(e)}
 
 
 def _format_player_error(exc):
@@ -273,6 +333,22 @@ class PlayerViewSet(viewsets.ModelViewSet):
                 {'error': str(exc)},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+
+    @action(detail=True, methods=['get'], url_path='now-playing')
+    def now_playing(self, request, pk=None):
+        """Return the most recent 'started' playback entry for this player."""
+        player = self.get_object()
+        entry = PlaybackLog.objects.filter(
+            player=player, event='started',
+        ).order_by('-timestamp').first()
+        if not entry:
+            return Response(None)
+        return Response({
+            'asset_id': entry.asset_id,
+            'asset_name': entry.asset_name,
+            'mimetype': entry.mimetype,
+            'started_at': entry.timestamp.isoformat(),
+        })
 
     @action(detail=True, methods=['post'])
     def backup(self, request, pk=None):
@@ -650,7 +726,6 @@ class PlayerViewSet(viewsets.ModelViewSet):
     def asset_content(self, request, pk=None, asset_id=None):
         """Proxy asset content from the player (images, videos)."""
         import mimetypes
-        import requests as http_requests
 
         player = self.get_object()
         client = self._get_client(player)
@@ -689,6 +764,65 @@ class PlayerViewSet(viewsets.ModelViewSet):
         except Exception:
             return Response(
                 {'error': 'Content unavailable'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+    # ── Player Update actions ──
+
+    @action(detail=True, methods=['get'], url_path='update-check')
+    def update_check(self, request, pk=None):
+        """Check if a player update is available by comparing SHAs."""
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            info = client.get_info()
+            _update_player_status(player, True, info)
+        except PlayerConnectionError as exc:
+            _update_player_status(player, False)
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        current_version = info.get('anthias_version', 'unknown')
+        # Parse "v1.0.0@c313f81" → version="v1.0.0", sha="c313f81"
+        parts = current_version.split('@')
+        current_ver_label = parts[0] if len(parts) > 1 else ''
+        current_sha = parts[-1] if '@' in current_version else ''
+
+        latest = _get_latest_player_version()
+        latest_sha = latest.get('sha', '')
+        latest_version = latest.get('version', '')
+
+        # Compare by SHA first (most reliable), fall back to version label
+        if current_sha and latest_sha:
+            update_available = current_sha != latest_sha
+        elif current_ver_label and latest_version:
+            update_available = current_ver_label != latest_version
+        else:
+            update_available = False
+
+        return Response({
+            'current_version': current_version,
+            'current_sha': current_sha,
+            'latest_sha': latest_sha,
+            'latest_version': latest_version,
+            'update_available': update_available,
+            'error': latest.get('error'),
+        })
+
+    @action(detail=True, methods=['post'], url_path='update')
+    def trigger_update(self, request, pk=None):
+        """Trigger Watchtower update on the player."""
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            result = client.trigger_update()
+            return Response(result)
+        except PlayerConnectionError as exc:
+            return Response(
+                {'error': str(exc)},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
@@ -807,7 +941,7 @@ def playback_log(request):
                 'tracking_since': p.history_tracking_since.isoformat() if p.history_tracking_since else None,
             }
         except Player.DoesNotExist:
-            pass
+            logger.debug('Player %s not found for tracking info', player_id)
     else:
         for p in Player.objects.filter(history_tracking_since__isnull=False):
             tracking_info[str(p.id)] = {
@@ -867,9 +1001,19 @@ def playback_stats(request):
 @permission_classes([AllowAny])
 def register_player(request):
     """Phone-home endpoint: players POST here periodically to register/heartbeat."""
+    token = getattr(settings, 'PLAYER_REGISTER_TOKEN', '')
+    if token:
+        auth_header = request.META.get('HTTP_AUTHORIZATION', '')
+        if auth_header != f'Bearer {token}':
+            return Response(
+                {'error': 'Invalid or missing registration token'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
     url = (request.data.get('url') or '').rstrip('/')
     name = request.data.get('name') or 'Unknown'
     info = request.data.get('info') or {}
+    tailscale_ip = request.data.get('tailscale_ip') or None
 
     if not url:
         return Response(
@@ -878,22 +1022,30 @@ def register_player(request):
         )
 
     now = timezone.now()
+    defaults = {
+        'name': name,
+        'is_online': True,
+        'last_seen': now,
+        'last_status': info,
+        'auto_registered': True,
+    }
+    if tailscale_ip:
+        defaults['tailscale_ip'] = tailscale_ip
+        defaults['tailscale_enabled'] = True
     try:
         player, created = Player.objects.get_or_create(
             url=url,
-            defaults={
-                'name': name,
-                'is_online': True,
-                'last_seen': now,
-                'last_status': info,
-                'auto_registered': True,
-            },
+            defaults=defaults,
         )
         if not created:
             player.is_online = True
             player.last_seen = now
             player.last_status = info
-            player.save(update_fields=['is_online', 'last_seen', 'last_status'])
+            if tailscale_ip:
+                player.tailscale_ip = tailscale_ip
+                player.tailscale_enabled = True
+            player.save(update_fields=['is_online', 'last_seen', 'last_status',
+                                       'tailscale_ip', 'tailscale_enabled'])
     except IntegrityError:
         # Concurrent create hit unique(url) — retry as update
         player = Player.objects.filter(url=url).first()
@@ -945,6 +1097,11 @@ def install_phonehome(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    token = getattr(settings, 'PLAYER_REGISTER_TOKEN', '')
+    auth_header_line = ''
+    if token:
+        auth_header_line = f'\n  -H "Authorization: Bearer {token}" \\\\'
+
     script = f'''#!/bin/bash
 set -e
 
@@ -957,9 +1114,20 @@ SERVER="{server}"
 URL="http://$(hostname -I | awk '{{print $1}}')"
 NAME="$(hostname)"
 INFO=$(curl -sf http://localhost/api/v2/info 2>/dev/null || echo '{{}}')
+
+# Detect Tailscale IP if available
+TS_IP=""
+if command -v tailscale >/dev/null 2>&1; then
+  TS_IP=$(tailscale ip -4 2>/dev/null || true)
+fi
+TS_FIELD=""
+if [ -n "$TS_IP" ]; then
+  TS_FIELD=",\\"tailscale_ip\\":\\"$TS_IP\\""
+fi
+
 curl -sf -X POST "${{SERVER}}/api/players/register/" \\
-  -H "Content-Type: application/json" \\
-  -d "{{\\"url\\":\\"${{URL}}\\",\\"name\\":\\"${{NAME}}\\",\\"info\\":${{INFO}}}}"
+  -H "Content-Type: application/json" \\{auth_header_line}
+  -d "{{\\"url\\":\\"${{URL}}\\",\\"name\\":\\"${{NAME}}\\",\\"info\\":${{INFO}}$TS_FIELD}}"
 SCRIPT
 chmod +x /usr/local/bin/anthias-phonehome.sh
 

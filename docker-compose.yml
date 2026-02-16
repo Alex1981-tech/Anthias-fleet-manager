@@ -25,7 +25,6 @@ services:
 
   web:
     image: ghcr.io/alex1981-tech/anthias-fleet-manager:latest
-    build: .
     restart: unless-stopped
     environment: &app-env
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-production}
@@ -40,6 +39,7 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
       CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:9000}
+      PLAYER_REGISTER_TOKEN: ${PLAYER_REGISTER_TOKEN:-}
     depends_on:
       db:
         condition: service_healthy
@@ -50,6 +50,8 @@ services:
       - deploy_files:/app/deploy_files
       - media_files:/app/media
       - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+      - /usr/bin/tailscale:/usr/bin/tailscale:ro
 
   nginx:
     image: nginx:alpine
@@ -65,7 +67,6 @@ services:
 
   celery-worker:
     image: ghcr.io/alex1981-tech/anthias-fleet-manager:latest
-    build: .
     restart: unless-stopped
     command: celery -A fleet_manager worker -l info --concurrency=4 -Q celery
     environment: *app-env
@@ -80,7 +81,6 @@ services:
 
   celery-transcode:
     image: ghcr.io/alex1981-tech/anthias-fleet-manager:latest
-    build: .
     restart: unless-stopped
     command: celery -A fleet_manager worker -l info --concurrency=1 -Q transcode
     environment: *app-env
@@ -95,7 +95,6 @@ services:
 
   celery-beat:
     image: ghcr.io/alex1981-tech/anthias-fleet-manager:latest
-    build: .
     restart: unless-stopped
     command: celery -A fleet_manager beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     environment: *app-env

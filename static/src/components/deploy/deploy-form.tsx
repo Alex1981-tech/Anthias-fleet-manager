@@ -281,6 +281,15 @@ function PreviewModal({
 }) {
   const { t } = useTranslation()
 
+  // Stop CCTV stream when preview modal closes
+  useEffect(() => {
+    if (!file || file.file_type !== 'cctv' || !file.cctv_config) return
+    const configId = file.cctv_config.id
+    return () => {
+      cctvApi.stop(configId).catch(() => {})
+    }
+  }, [file])
+
   if (!file) return null
 
   return (
@@ -445,7 +454,7 @@ function AddContentModal({
     }
   }
 
-  const handleCctvSave = async (data: Record<string, any>) => {
+  const handleCctvSave = async (data: Record<string, unknown>) => {
     await cctvApi.create(data)
     Swal.fire({
       icon: 'success',
@@ -594,6 +603,7 @@ const ContentPage: React.FC = () => {
   const [files, setFiles] = useState<MediaFile[]>([])
   const [loadingFiles, setLoadingFiles] = useState(true)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const [uploadStats, setUploadStats] = useState<{ current: number; total: number } | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
   const [previewFile, setPreviewFile] = useState<MediaFile | null>(null)
@@ -675,37 +685,53 @@ const ContentPage: React.FC = () => {
   // --- Upload handler ---
   const handleUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i]
+    // Copy FileList to Array immediately — FileList is a live reference
+    // and gets cleared when input.value = '' runs after first await
+    const files = Array.from(fileList)
+    const total = files.length
+    let uploaded = 0
+    let failed = 0
+    const duplicates: string[] = []
+    for (let i = 0; i < total; i++) {
+      const file = files[i]
       setUploadProgress(0)
+      setUploadStats({ current: i + 1, total })
       try {
         await mediaApi.upload(file, file.name, (pct) => setUploadProgress(pct))
-        Swal.fire({
-          icon: 'success',
-          title: t('common.success'),
-          text: t('content.fileUploaded'),
-          timer: 1500,
-          showConfirmButton: false,
-        })
+        uploaded++
       } catch (err) {
         const msg = String(err)
         if (msg.toLowerCase().includes('already exists')) {
-          Swal.fire({
-            icon: 'info',
-            title: t('content.duplicateTitle'),
-            text: t('content.duplicateText', { name: file.name }),
-            timer: 3000,
-            showConfirmButton: false,
-          })
+          duplicates.push(file.name)
         } else {
-          Swal.fire({ icon: 'error', title: t('common.error'), text: msg })
+          failed++
+          Swal.fire({ icon: 'error', title: t('common.error'), text: `${file.name}: ${msg}` })
         }
       } finally {
         setUploadProgress(null)
       }
     }
-    loadFiles()
-    loadFolders()
+    setUploadStats(null)
+    // Refresh file list first so new files appear immediately
+    await loadFiles()
+    await loadFolders()
+    if (duplicates.length > 0) {
+      Swal.fire({
+        icon: 'info',
+        title: t('content.duplicateTitle'),
+        text: duplicates.join(', '),
+        timer: 3000,
+        showConfirmButton: false,
+      })
+    } else if (uploaded > 0 && failed === 0) {
+      Swal.fire({
+        icon: 'success',
+        title: t('common.success'),
+        text: total === 1 ? t('content.fileUploaded') : `${uploaded} ${t('content.filesUploaded')}`,
+        timer: 1500,
+        showConfirmButton: false,
+      })
+    }
   }
 
   // --- Add URL handler ---
@@ -850,7 +876,7 @@ const ContentPage: React.FC = () => {
     }
   }
 
-  const handleCctvSave = async (data: Record<string, any>) => {
+  const handleCctvSave = async (data: Record<string, unknown>) => {
     if (!editCctvConfig) return
     try {
       await cctvApi.update(editCctvConfig.id, data)
@@ -899,7 +925,7 @@ const ContentPage: React.FC = () => {
       {uploadProgress !== null && (
         <div className="mb-3">
           <div className="d-flex justify-content-between mb-1">
-            <small>{t('content.uploading')}</small>
+            <small>{t('content.uploading')}{uploadStats && uploadStats.total > 1 ? ` (${uploadStats.current}/${uploadStats.total})` : ''}</small>
             <small>{uploadProgress}%</small>
           </div>
           <div className="progress" style={{ height: '6px' }}>
@@ -995,7 +1021,7 @@ const ContentPage: React.FC = () => {
                     onClick={() => setActiveFolder(activeFolder === folder.id ? null : folder.id)}
                     onContextMenu={(e) => {
                       e.preventDefault()
-                      handleDeleteFolder(e as any, folder)
+                      handleDeleteFolder(e as unknown as React.MouseEvent, folder)
                     }}
                     title={`${folder.name} (${folder.file_count})`}
                   >
