@@ -113,11 +113,15 @@ def _shell_quote(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def _render_compose(ip_address, ssh_user, watchtower_token, mac_address=''):
+def _render_compose(ip_address, ssh_user, watchtower_token, mac_address='', device_type='pi4'):
     """Render docker-compose template with variables."""
     import os
+    template_name = (
+        'docker-compose-player-pi5.yml' if device_type == 'pi5'
+        else 'docker-compose-player.yml'
+    )
     template_path = os.path.join(
-        settings.BASE_DIR, 'provision', 'templates', 'docker-compose-player.yml'
+        settings.BASE_DIR, 'provision', 'templates', template_name,
     )
     with open(template_path) as f:
         template = Template(f.read())
@@ -240,7 +244,18 @@ try:
             _append_log(task, f'Connected. Architecture: {arch}')
             if arch not in ('aarch64', 'armv7l'):
                 raise RuntimeError(f'Unsupported architecture: {arch}. Expected aarch64 or armv7l.')
-            _update_step(task, 1, 'ssh_connect', 'success', f'Connected ({arch})')
+
+            # Detect Pi model (Pi4 vs Pi5)
+            model_out, _, _ = _ssh_run(ssh, 'cat /proc/device-tree/model 2>/dev/null || echo ""', timeout=5, check=False)
+            model_str = model_out.strip().rstrip('\x00')
+            if 'Raspberry Pi 5' in model_str or 'Compute Module 5' in model_str:
+                device_type = 'pi5'
+            elif 'Raspberry Pi 4' in model_str or 'Compute Module 4' in model_str:
+                device_type = 'pi4'
+            else:
+                device_type = 'pi4'  # fallback
+            _append_log(task, f'Device type: {device_type} ({model_str})')
+            _update_step(task, 1, 'ssh_connect', 'success', f'Connected ({arch}, {device_type})')
 
             # Step 2: Prerequisites check
             task = ProvisionTask.objects.get(id=task_id)
@@ -261,6 +276,34 @@ try:
                 _append_log(task, 'Internet: available (ping ok, curl to docker.com failed)')
             else:
                 _append_log(task, 'Internet: available')
+
+            # Sync system clock (fresh Pi has no RTC battery — clock may be wrong)
+            # Wrong time breaks apt GPG signature verification
+            _update_step(task, 2, 'prerequisites', 'running', 'Syncing system clock...')
+            out, _, _ = _ssh_run(ssh, 'date "+%Y-%m-%d %H:%M:%S %Z"', timeout=10)
+            _append_log(task, f'Clock before sync: {out.strip()}')
+            # Try timedatectl (systemd-timesyncd), fallback to manual date from FM
+            ntp_out, _, rc = _ssh_run(
+                ssh,
+                'sudo timedatectl set-ntp true 2>/dev/null; sleep 3; '
+                'timedatectl show --property=NTPSynchronized --value 2>/dev/null',
+                sudo_password=ssh_password, timeout=20, check=False,
+            )
+            if rc == 0 and 'yes' in (ntp_out or ''):
+                _append_log(task, 'Clock synced via systemd-timesyncd')
+            else:
+                # Fallback: set time from Fleet Manager server
+                from django.utils import timezone
+                now_utc = timezone.now().strftime('%Y-%m-%d %H:%M:%S')
+                _append_log(task, f'NTP unavailable, setting time from FM server: {now_utc} UTC')
+                _ssh_run(
+                    ssh,
+                    f'sudo date -u -s "{now_utc}"',
+                    sudo_password=ssh_password, timeout=10, check=False,
+                )
+            out, _, _ = _ssh_run(ssh, 'date "+%Y-%m-%d %H:%M:%S %Z"', timeout=10)
+            _append_log(task, f'Clock after sync: {out.strip()}')
+
             _update_step(task, 2, 'prerequisites', 'success', 'Prerequisites OK')
 
             # Step 3: Install Docker
@@ -334,7 +377,14 @@ try:
             _append_log(task, '[Step 4] Creating directories...')
 
             home = f'/home/{task.ssh_user}'
-            _ssh_run(ssh, f'mkdir -p {home}/screenly/viewer {home}/.screenly {home}/screenly_assets', timeout=10)
+            _ssh_run(ssh, f'sudo mkdir -p {home}/screenly/viewer {home}/screenly/staticfiles {home}/.screenly {home}/screenly_assets', sudo_password=ssh_password, timeout=10)
+            _ssh_run(ssh, f'sudo chown -R {task.ssh_user}:{task.ssh_user} {home}/screenly {home}/.screenly {home}/screenly_assets', sudo_password=ssh_password, timeout=10)
+            # Create placeholder files for bind mounts (docker compose fails if source files don't exist)
+            # Remove if accidentally created as directory (e.g. by failed docker mount)
+            _ssh_run(ssh, (
+                f'for f in {home}/screenly/viewer/__init__.py {home}/screenly/viewer/media_player.py; do '
+                f'[ -d "$f" ] && rm -rf "$f"; touch "$f"; done'
+            ), timeout=10)
             _append_log(task, 'Directories created.')
             _update_step(task, 4, 'create_dirs', 'success', 'Directories created')
 
@@ -356,7 +406,7 @@ try:
                 timeout=5, check=False,
             )
             host_mac = host_mac.strip()
-            compose_content = _render_compose(task.ip_address, task.ssh_user, watchtower_token, host_mac)
+            compose_content = _render_compose(task.ip_address, task.ssh_user, watchtower_token, host_mac, device_type)
             sftp = ssh.open_sftp()
             compose_path = f'{home}/screenly/docker-compose.yml'
             with sftp.file(compose_path, 'w') as f:
@@ -428,14 +478,15 @@ try:
             _append_log(task, '[Step 7] Pulling Docker images (this may take a while)...')
 
             # Pull images one-by-one instead of `docker compose pull` which can hang
+            tag = f'latest-{device_type}-64'
             images = [
-                ('redis', 'ghcr.io/alex1981-tech/anthias-redis:latest-pi4-64'),
+                ('redis', f'ghcr.io/alex1981-tech/anthias-redis:{tag}'),
                 ('watchtower', 'containrrr/watchtower:latest'),
-                ('nginx', 'ghcr.io/alex1981-tech/anthias-nginx:latest-pi4-64'),
-                ('websocket', 'ghcr.io/alex1981-tech/anthias-websocket:latest-pi4-64'),
-                ('server', 'ghcr.io/alex1981-tech/anthias-server:latest-pi4-64'),
-                ('celery', 'ghcr.io/alex1981-tech/anthias-celery:latest-pi4-64'),
-                ('viewer', 'ghcr.io/alex1981-tech/anthias-viewer:latest-pi4-64'),
+                ('nginx', f'ghcr.io/alex1981-tech/anthias-nginx:{tag}'),
+                ('websocket', f'ghcr.io/alex1981-tech/anthias-websocket:{tag}'),
+                ('server', f'ghcr.io/alex1981-tech/anthias-server:{tag}'),
+                ('celery', f'ghcr.io/alex1981-tech/anthias-celery:{tag}'),
+                ('viewer', f'ghcr.io/alex1981-tech/anthias-viewer:{tag}'),
             ]
             for idx, (name, image) in enumerate(images, 1):
                 task = ProvisionTask.objects.get(id=task_id)
@@ -454,6 +505,14 @@ try:
                 _append_log(task, f'  -> {short_out}')
 
             _update_step(task, 7, 'docker_pull', 'success', f'All {len(images)} images pulled')
+
+            # Extract bind-mounted files from viewer image (placeholders would break viewer)
+            viewer_image = f'ghcr.io/alex1981-tech/anthias-viewer:{tag}'
+            _ssh_run(ssh, (
+                f'docker run --rm {viewer_image} cat /usr/src/app/viewer/__init__.py'
+                f' > {home}/screenly/viewer/__init__.py'
+            ), timeout=30)
+            _append_log(task, 'Extracted viewer/__init__.py from image')
 
             # Step 8: Docker up
             task = ProvisionTask.objects.get(id=task_id)
@@ -507,17 +566,40 @@ try:
                 # Get register token from settings
                 register_token = getattr(settings, 'PLAYER_REGISTER_TOKEN', '')
 
+                auth_header = ''
+                if register_token:
+                    auth_header = f'\n  -H "Authorization: Bearer {register_token}" \\'
+
                 phonehome_script = f'''#!/bin/bash
 # Anthias phone-home script
-FM_URL="{fm_server_url}"
-TOKEN="{register_token}"
-MY_IP=$(hostname -I | awk '{{print $1}}')
-HOSTNAME=$(hostname)
+SERVER="{fm_server_url}"
+URL="http://$(hostname -I | awk '{{print $1}}')"
+NAME="$(hostname)"
+INFO=$(curl -sf http://localhost/api/v2/info 2>/dev/null || echo '{{}}')
 
-curl -sf -X POST "$FM_URL/api/players/register/" \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer $TOKEN" \\
-  -d '{{"url": "http://'$MY_IP'", "name": "'$HOSTNAME'"}}'
+# Detect hardware MAC address (prefer wired, then wireless)
+MAC=""
+for iface in eth0 end0 wlan0; do
+  [ -f "/sys/class/net/$iface/address" ] && MAC=$(cat "/sys/class/net/$iface/address") && break
+done
+MAC_FIELD=""
+if [ -n "$MAC" ]; then
+  MAC_FIELD=",\\"mac_address\\":\\"$MAC\\""
+fi
+
+# Detect Tailscale IP if available
+TS_IP=""
+if command -v tailscale >/dev/null 2>&1; then
+  TS_IP=$(tailscale ip -4 2>/dev/null || true)
+fi
+TS_FIELD=""
+if [ -n "$TS_IP" ]; then
+  TS_FIELD=",\\"tailscale_ip\\":\\"$TS_IP\\""
+fi
+
+curl -sf -X POST "${{SERVER}}/api/players/register/" \\
+  -H "Content-Type: application/json" \\{auth_header}
+  -d "{{\\"url\\":\\"${{URL}}\\",\\"name\\":\\"${{NAME}}\\",\\"info\\":${{INFO}}$MAC_FIELD$TS_FIELD}}"
 '''
                 _ssh_run(ssh, f'sudo mkdir -p /usr/local/bin', sudo_password=ssh_password, timeout=10)
                 with sftp.file(f'{home}/anthias-phonehome.sh', 'w') as f:
@@ -599,11 +681,15 @@ WantedBy=timers.target
                         else:
                             _append_log(task, 'Tailscale already installed.')
 
-                        # Authenticate
+                        # Authenticate with hostname and tag (tagged nodes never expire)
                         _append_log(task, 'Authenticating with Tailscale...')
+                        ts_hostname = (task.player_name or f'anthias-{task.ip_address}').lower()
+                        # Sanitize hostname: only alphanumeric and hyphens
+                        ts_hostname = ''.join(c if c.isalnum() or c == '-' else '-' for c in ts_hostname).strip('-')[:63]
                         _ssh_run(
                             ssh,
-                            f'sudo tailscale up --authkey={_shell_quote(ts_authkey)}',
+                            f'sudo tailscale up --authkey={_shell_quote(ts_authkey)}'
+                            f' --hostname={_shell_quote(ts_hostname)}',
                             sudo_password=ssh_password,
                             timeout=30,
                         )
@@ -638,6 +724,8 @@ FLAG="$HOME/.screenly/.silent-boot-done"
 
 # Disable rainbow splash
 sudo bash -c 'grep -q "disable_splash" /boot/firmware/config.txt 2>/dev/null || echo "disable_splash=1" >> /boot/firmware/config.txt'
+# Force HDMI output even without monitor (creates /dev/fb0 always)
+sudo bash -c 'grep -q "hdmi_force_hotplug" /boot/firmware/config.txt 2>/dev/null || echo "hdmi_force_hotplug=1" >> /boot/firmware/config.txt'
 # Hide kernel text, redirect console to tty3
 sudo bash -c 'if [ -f /boot/firmware/cmdline.txt ]; then sed -i "s/console=tty1/console=tty3/" /boot/firmware/cmdline.txt; fi'
 sudo bash -c 'if [ -f /boot/firmware/cmdline.txt ]; then grep -q "quiet" /boot/firmware/cmdline.txt || sed -i "s/$/ quiet loglevel=0 logo.nologo vt.global_cursor_default=0 consoleblank=0/" /boot/firmware/cmdline.txt; fi'
@@ -670,24 +758,41 @@ touch "$FLAG"
                 'name': player_name,
                 'is_online': True,
                 'last_seen': timezone.now(),
+                'device_type': device_type,
+                'mac_address': host_mac,
             }
             if tailscale_ip:
                 player_defaults['tailscale_ip'] = tailscale_ip
                 player_defaults['tailscale_enabled'] = True
+                player_defaults['url'] = f'http://{tailscale_ip}'
+            else:
+                player_defaults['url'] = player_url
 
-            player, created = Player.objects.get_or_create(
-                url=player_url,
-                defaults=player_defaults,
-            )
-            if not created:
+            # Match by MAC first (avoids duplicates when IP changes),
+            # then fall back to URL match, then create new.
+            player = None
+            created = False
+            if host_mac:
+                player = Player.objects.filter(mac_address=host_mac).first()
+            if not player:
+                player = Player.objects.filter(url=player_url).first()
+
+            if player:
                 player.name = player_name
+                player.url = player_defaults['url']
                 player.is_online = True
                 player.last_seen = timezone.now()
+                player.device_type = device_type
+                player.mac_address = host_mac
                 if tailscale_ip:
                     player.tailscale_ip = tailscale_ip
                     player.tailscale_enabled = True
-                player.save(update_fields=['name', 'is_online', 'last_seen',
+                player.save(update_fields=['name', 'url', 'is_online', 'last_seen',
+                                           'device_type', 'mac_address',
                                            'tailscale_ip', 'tailscale_enabled'])
+            else:
+                player = Player.objects.create(**player_defaults)
+                created = True
 
             task.player = player
             task.status = 'success'

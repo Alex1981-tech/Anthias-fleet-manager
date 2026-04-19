@@ -52,6 +52,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
       - /usr/bin/tailscale:/usr/bin/tailscale:ro
+      - /etc/hostname:/etc/host_hostname:ro
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
 
   nginx:
     image: nginx:alpine
@@ -59,7 +62,7 @@ services:
     ports:
       - "${WEB_PORT:-9000}:80"
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf
       - static_files:/app/staticfiles:ro
       - media_files:/app/media:ro
     depends_on:
@@ -103,6 +106,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - nginx
+    profiles:
+      - tunnel
 
   updater:
     image: docker:27-cli

@@ -3,7 +3,7 @@ import threading
 
 from django.utils import timezone
 from rest_framework import serializers, status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 class CctvCameraSerializer(serializers.ModelSerializer):
     class Meta:
         model = CctvCamera
-        fields = ['id', 'name', 'rtsp_url', 'sort_order']
+        fields = ['id', 'name', 'rtsp_url', 'source_type', 'sort_order']
         read_only_fields = ['id']
 
 
@@ -27,7 +27,7 @@ class CctvConfigSerializer(serializers.ModelSerializer):
         model = CctvConfig
         fields = [
             'id', 'name', 'display_mode', 'rotation_interval',
-            'resolution', 'fps', 'is_active', 'cameras',
+            'resolution', 'fps', 'mosaic_layout', 'is_active', 'cameras',
             'media_file_id', 'created_at',
         ]
         read_only_fields = ['id', 'is_active', 'created_at']
@@ -40,15 +40,24 @@ class CctvConfigWriteSerializer(serializers.ModelSerializer):
         model = CctvConfig
         fields = [
             'id', 'name', 'display_mode', 'rotation_interval',
-            'resolution', 'fps', 'cameras',
+            'resolution', 'fps', 'mosaic_layout', 'cameras',
         ]
         read_only_fields = ['id']
+
+    @staticmethod
+    def _fix_source_type(cam_data: dict) -> dict:
+        """Auto-detect web URLs even if source_type is set to 'rtsp'."""
+        url = (cam_data.get('rtsp_url') or '').strip().lower()
+        if url.startswith(('http://', 'https://')) and not url.startswith('rtsp'):
+            cam_data['source_type'] = 'web'
+        return cam_data
 
     def create(self, validated_data):
         cameras_data = validated_data.pop('cameras', [])
         config = CctvConfig.objects.create(**validated_data)
         for i, cam_data in enumerate(cameras_data):
             cam_data['sort_order'] = cam_data.get('sort_order', i)
+            self._fix_source_type(cam_data)
             CctvCamera.objects.create(config=config, **cam_data)
 
         # Auto-create linked MediaFile
@@ -75,6 +84,7 @@ class CctvConfigWriteSerializer(serializers.ModelSerializer):
             for i, cam_data in enumerate(cameras_data):
                 cam_data.pop('id', None)
                 cam_data['sort_order'] = cam_data.get('sort_order', i)
+                self._fix_source_type(cam_data)
                 CctvCamera.objects.create(config=instance, **cam_data)
 
         # Sync name to MediaFile
@@ -95,6 +105,8 @@ def cctv_list(request):
     serializer = CctvConfigWriteSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     config = serializer.save()
+    from .audit import log_action
+    log_action(request, 'create', 'cctv', target_id=config.id, target_name=config.name)
     return Response(
         CctvConfigSerializer(config).data,
         status=status.HTTP_201_CREATED,
@@ -112,6 +124,8 @@ def cctv_detail(request, config_id):
         return Response(CctvConfigSerializer(config).data)
 
     if request.method == 'DELETE':
+        from .audit import log_action
+        log_action(request, 'delete', 'cctv', target_id=config.id, target_name=config.name)
         if config.is_active:
             from .cctv_service import stop_stream
             stop_stream(str(config.id))
@@ -124,16 +138,19 @@ def cctv_detail(request, config_id):
     serializer = CctvConfigWriteSerializer(config, data=request.data)
     serializer.is_valid(raise_exception=True)
     config = serializer.save()
+    from .audit import log_action
+    log_action(request, 'update', 'cctv', target_id=config.id, target_name=config.name)
 
-    # Stop running stream — it will restart with new config when needed
-    # (preview modal open, player schedule, or manual start)
+    # Restart stream with new config if it was active
     if config.is_active:
-        from .cctv_service import get_stream_status, stop_stream
-        stream_status = get_stream_status(str(config.id))
-        if stream_status.get('status') == 'running':
-            stop_stream(str(config.id))
-        config.is_active = False
-        config.save(update_fields=['is_active'])
+        from .cctv_service import start_stream, stop_stream
+        stop_stream(str(config.id))
+        try:
+            start_stream(str(config.id))
+        except Exception:
+            logger.exception('Failed to restart CCTV stream %s after edit', config.id)
+            config.is_active = False
+            config.save(update_fields=['is_active'])
 
     return Response(CctvConfigSerializer(config).data)
 
@@ -151,7 +168,7 @@ def cctv_start(request, config_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    from .cctv_service import start_stream, update_thumbnail
+    from .cctv_service import start_stream, stitch_grid_snapshot, update_thumbnail
     try:
         start_stream(str(config.id))
         config.is_active = True
@@ -162,12 +179,15 @@ def cctv_start(request, config_id):
             import time
             time.sleep(5)
             try:
+                stitch_grid_snapshot(str(config.id))
                 update_thumbnail(str(config.id))
             except Exception:
                 logger.debug('Failed to update CCTV thumbnail for %s', config.id)
 
         threading.Thread(target=_delayed_thumbnail, daemon=True).start()
 
+        from .audit import log_action
+        log_action(request, 'start', 'cctv', target_id=config.id, target_name=config.name)
         return Response({'success': True, 'status': 'running'})
     except Exception as e:
         logger.exception('Failed to start CCTV stream %s', config_id)
@@ -188,6 +208,8 @@ def cctv_stop(request, config_id):
     stop_stream(str(config.id))
     config.is_active = False
     config.save(update_fields=['is_active'])
+    from .audit import log_action
+    log_action(request, 'stop', 'cctv', target_id=config.id, target_name=config.name)
     return Response({'success': True, 'status': 'stopped'})
 
 
@@ -204,6 +226,7 @@ def cctv_status(request, config_id):
 
 
 @api_view(['POST'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def cctv_request_start(request, config_id):
     """Public endpoint — player calls this before showing CCTV asset."""
@@ -222,12 +245,13 @@ def cctv_request_start(request, config_id):
     config.last_requested_at = timezone.now()
     config.save(update_fields=['last_requested_at'])
 
-    from .cctv_service import get_stream_status, start_stream, update_thumbnail
+    from .cctv_service import get_stream_status, start_stream, stitch_grid_snapshot, update_thumbnail
     stream_status = get_stream_status(str(config.id))
 
     if stream_status['status'] == 'running':
-        # Update thumbnail from latest snapshot
+        # Refresh grid mosaic snapshot + thumbnail
         try:
+            stitch_grid_snapshot(str(config.id))
             update_thumbnail(str(config.id))
         except Exception:
             pass
@@ -243,6 +267,7 @@ def cctv_request_start(request, config_id):
             import time
             time.sleep(5)
             try:
+                stitch_grid_snapshot(str(config.id))
                 update_thumbnail(str(config.id))
             except Exception:
                 pass

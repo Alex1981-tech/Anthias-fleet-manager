@@ -1,6 +1,7 @@
 import os
 import uuid
 
+from django.conf import settings
 from django.db import models
 
 from players.models import Player
@@ -121,6 +122,7 @@ class CctvConfig(models.Model):
     media_file = models.OneToOneField(
         MediaFile, null=True, blank=True, on_delete=models.SET_NULL, related_name='cctv_config',
     )
+    mosaic_layout = models.JSONField(null=True, blank=True, default=None)
     is_active = models.BooleanField(default=False)
     last_requested_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -132,11 +134,34 @@ class CctvConfig(models.Model):
         return self.name
 
 
+class AuditLog(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+    )
+    action = models.CharField(max_length=50)
+    target_type = models.CharField(max_length=50)
+    target_id = models.CharField(max_length=255, blank=True, default='')
+    target_name = models.CharField(max_length=255, blank=True, default='')
+    details = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-timestamp']
+
+    def __str__(self):
+        return f'{self.timestamp} {self.user} {self.action} {self.target_type}'
+
+
 class CctvCamera(models.Model):
+    SOURCE_TYPES = [('rtsp', 'RTSP'), ('web', 'Web Page')]
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     config = models.ForeignKey(CctvConfig, on_delete=models.CASCADE, related_name='cameras')
     name = models.CharField(max_length=255, blank=True, default='')
     rtsp_url = models.TextField()
+    source_type = models.CharField(max_length=10, choices=SOURCE_TYPES, default='rtsp')
     sort_order = models.IntegerField(default=0)
 
     class Meta:

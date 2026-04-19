@@ -16,6 +16,7 @@ export interface Player {
   is_online: boolean
   last_seen: string | null
   last_status: Record<string, unknown>
+  mac_address?: string
   tailscale_ip: string | null
   tailscale_enabled: boolean
   created_at: string
@@ -128,6 +129,8 @@ export interface ScheduleSlotItem {
   asset_id: string
   sort_order: number
   duration_override: number | null
+  volume: number | null
+  mute: boolean
   asset_name: string
   asset_uri: string
   asset_mimetype: string
@@ -147,6 +150,7 @@ export interface CctvCamera {
   id: string
   name: string
   rtsp_url: string
+  source_type: 'rtsp' | 'web'
   sort_order: number
 }
 
@@ -157,6 +161,7 @@ export interface CctvConfig {
   rotation_interval: number
   resolution: string
   fps: number
+  mosaic_layout?: unknown[] | null
   is_active: boolean
   cameras: CctvCamera[]
   media_file_id?: string | null
@@ -180,6 +185,16 @@ export interface PlayerUpdateCheckResult {
   error?: string
 }
 
+export interface CecStatus {
+  cec_available: boolean
+  tv_on: boolean
+}
+
+export interface IrStatus {
+  ir_available: boolean
+  ir_device: string | null
+}
+
 export interface DeployTask {
   id: string
   name: string
@@ -196,6 +211,76 @@ export interface ProvisionStep {
   status: 'pending' | 'running' | 'success' | 'failed' | 'skipped'
   message: string
   timestamp: string
+}
+
+export type UserRole = 'viewer' | 'editor' | 'admin'
+
+export interface User {
+  id: number
+  username: string
+  email: string
+  first_name: string
+  last_name: string
+  is_active: boolean
+  role: UserRole
+  last_login: string | null
+  date_joined: string
+}
+
+export interface AuditLogEntry {
+  id: string
+  timestamp: string
+  user: number | null
+  username: string | null
+  action: string
+  target_type: string
+  target_id: string
+  target_name: string
+  details: Record<string, unknown>
+  ip_address: string | null
+}
+
+export interface AuditLogResponse {
+  results: AuditLogEntry[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface BulkProvisionTask {
+  id: string
+  created_at: string
+  created_by: number | null
+  created_by_username: string | null
+  status: 'pending' | 'scanning' | 'provisioning' | 'completed' | 'failed'
+  scan_method: string
+  ip_range_start: string | null
+  ip_range_end: string | null
+  discovered_ips: string[]
+  selected_ips: string[]
+  results: Record<string, {
+    status: string
+    player_id?: string | null
+    task_id?: string
+    error?: string
+  }>
+}
+
+export interface ServerTelemetry {
+  cpu_percent: number
+  cpu_count: number
+  cpu_freq_mhz: number | null
+  cpu_temp: number | null
+  memory_total_gb: number
+  memory_used_gb: number
+  memory_percent: number
+  disk_total_gb: number
+  disk_used_gb: number
+  disk_percent: number
+  uptime_seconds: number
+  version: string
+  build_date: string
+  hostname: string
 }
 
 export interface ProvisionTask {

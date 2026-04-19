@@ -13,6 +13,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from fleet_manager.permissions import IsAdmin, IsEditorOrReadOnly
+
 from deploy.models import MediaFile
 from .models import Group, PlaybackLog, Player, PlayerSnapshot
 from .serializers import GroupSerializer, PlaybackLogSerializer, PlayerListSerializer, PlayerSerializer, PlayerSnapshotSerializer
@@ -25,13 +27,15 @@ PLAYER_VERSION_CACHE_TTL = 300  # 5 minutes
 PLAYER_GHCR_REPO = 'alex1981-tech/anthias-server'
 
 
-def _get_latest_player_version():
+def _get_latest_player_version(device_type='pi4'):
     """Query GHCR OCI registry for the latest player SHA tag. Cached 5 min.
 
     Uses the anonymous token endpoint + tags/list API which works
     without authentication for public/org-visible packages.
     """
-    cached = cache.get(PLAYER_VERSION_CACHE_KEY)
+    tag_suffix = f'-{device_type}-64'
+    cache_key = f'{PLAYER_VERSION_CACHE_KEY}:{device_type}'
+    cached = cache.get(cache_key)
     if cached:
         return cached
 
@@ -60,9 +64,9 @@ def _get_latest_player_version():
         latest_sha = ''
         latest_version = ''
         for tag in tags:
-            if not tag.endswith('-pi4-64') or 'latest' in tag:
+            if not tag.endswith(tag_suffix) or 'latest' in tag:
                 continue
-            name = tag.replace('-pi4-64', '')
+            name = tag.replace(tag_suffix, '')
             if name.startswith('v') and '.' in name:
                 latest_version = name  # e.g. "v1.0.0" — last wins
             else:
@@ -70,7 +74,7 @@ def _get_latest_player_version():
 
         if latest_sha or latest_version:
             result = {'sha': latest_sha, 'version': latest_version}
-            cache.set(PLAYER_VERSION_CACHE_KEY, result, PLAYER_VERSION_CACHE_TTL)
+            cache.set(cache_key, result, PLAYER_VERSION_CACHE_TTL)
             return result
         return {'sha': '', 'version': '', 'error': 'No tags found'}
     except Exception as e:
@@ -146,6 +150,7 @@ class GroupViewSet(viewsets.ModelViewSet):
     queryset = Group.objects.all()
     serializer_class = GroupSerializer
     pagination_class = None
+    permission_classes = [IsEditorOrReadOnly]
 
 
 class PlayerViewSet(viewsets.ModelViewSet):
@@ -153,6 +158,12 @@ class PlayerViewSet(viewsets.ModelViewSet):
     queryset = Player.objects.select_related('group').all()
     serializer_class = PlayerSerializer
     pagination_class = None
+    permission_classes = [IsEditorOrReadOnly]
+
+    def get_permissions(self):
+        if self.action == 'destroy':
+            return [IsAdmin()]
+        return super().get_permissions()
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -165,13 +176,20 @@ class PlayerViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         """After creating a player, try to connect and update status."""
+        from deploy.audit import log_action
         player = serializer.save()
+        log_action(self.request, 'create', 'player', target_id=player.id, target_name=player.name)
         client = self._get_client(player)
         try:
             info = client.get_info()
             _update_player_status(player, True, info)
         except Exception:
             _update_player_status(player, False)
+
+    def perform_destroy(self, instance):
+        from deploy.audit import log_action
+        log_action(self.request, 'delete', 'player', target_id=instance.id, target_name=instance.name)
+        instance.delete()
 
     @action(detail=True, methods=['post'], url_path='test-connection')
     def test_connection(self, request, pk=None):
@@ -238,6 +256,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
         try:
             if request.method == 'PATCH':
                 data = client.update_device_settings(request.data)
+                from deploy.audit import log_action
+                log_action(request, 'update', 'device_settings', target_id=player.id, target_name=player.name, details=request.data)
             else:
                 data = client.get_device_settings()
             return Response(data)
@@ -250,10 +270,12 @@ class PlayerViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def reboot(self, request, pk=None):
         """Proxy to the player's /v2/reboot endpoint."""
+        from deploy.audit import log_action
         player = self.get_object()
         client = self._get_client(player)
         try:
             client.reboot()
+            log_action(request, 'reboot', 'player', target_id=player.id, target_name=player.name)
             return Response({
                 'success': True,
                 'message': f'Reboot command sent to {player.name}.',
@@ -267,10 +289,12 @@ class PlayerViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def shutdown(self, request, pk=None):
         """Proxy to the player's /v2/shutdown endpoint."""
+        from deploy.audit import log_action
         player = self.get_object()
         client = self._get_client(player)
         try:
             client.shutdown()
+            log_action(request, 'shutdown', 'player', target_id=player.id, target_name=player.name)
             return Response({
                 'success': True,
                 'message': f'Shutdown command sent to {player.name}.',
@@ -393,6 +417,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
             update_fields['nocache'] = bool(_safe_int(val, 0, 'nocache')) if not isinstance(val, bool) else val
         try:
             data = client.update_asset(asset_id, update_fields)
+            from deploy.audit import log_action
+            log_action(request, 'update', 'asset', target_id=asset_id, target_name=player.name, details=update_fields)
             return Response({'success': True, 'asset': data})
         except PlayerConnectionError as exc:
             return Response(
@@ -419,6 +445,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
             )
         try:
             client.delete_asset(asset_id)
+            from deploy.audit import log_action
+            log_action(request, 'delete', 'asset', target_id=asset_id, target_name=player.name)
             return Response({'success': True})
         except PlayerConnectionError as exc:
             return Response(
@@ -443,6 +471,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
             asset_data['is_enabled'] = request.data['is_enabled']
         try:
             data = client.create_asset(asset_data)
+            from deploy.audit import log_action
+            log_action(request, 'create', 'asset', target_id=data.get('asset_id', ''), target_name=f"{player.name}: {asset_data.get('name', '')}")
             return Response({'success': True, 'asset': data})
         except PlayerConnectionError as exc:
             return Response(
@@ -541,6 +571,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
                 }
                 data = client.create_asset(asset_data)
 
+            from deploy.audit import log_action
+            log_action(request, 'deploy', 'asset', target_id=str(media_file.id), target_name=f"{player.name}: {name}")
             return Response({'success': True, 'asset': data})
         except PlayerConnectionError as exc:
             return Response(
@@ -587,6 +619,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
         client = self._get_client(player)
         try:
             data = client.create_schedule_slot(request.data)
+            from deploy.audit import log_action
+            log_action(request, 'create', 'schedule_slot', target_id=data.get('id', ''), target_name=f"{player.name}: {request.data.get('name', '')}")
             return Response({'success': True, 'slot': data}, status=status.HTTP_201_CREATED)
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -606,6 +640,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
         update_data = {k: v for k, v in request.data.items() if k != 'slot_id'}
         try:
             data = client.update_schedule_slot(slot_id, update_data)
+            from deploy.audit import log_action
+            log_action(request, 'update', 'schedule_slot', target_id=slot_id, target_name=player.name, details=update_data)
             return Response({'success': True, 'slot': data})
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -624,6 +660,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
             )
         try:
             client.delete_schedule_slot(slot_id)
+            from deploy.audit import log_action
+            log_action(request, 'delete', 'schedule_slot', target_id=slot_id, target_name=player.name)
             return Response({'success': True})
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -656,6 +694,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
                     pass  # non-fatal: slot item will still be added
 
             data = client.add_slot_item(slot_id, item_data)
+            from deploy.audit import log_action
+            log_action(request, 'add_item', 'schedule_slot', target_id=slot_id, target_name=player.name, details={'asset_id': item_data.get('asset_id', '')})
             return Response({'success': True, 'item': data}, status=status.HTTP_201_CREATED)
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -675,6 +715,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
             )
         try:
             client.delete_slot_item(slot_id, item_id)
+            from deploy.audit import log_action
+            log_action(request, 'remove_item', 'schedule_slot', target_id=slot_id, target_name=player.name, details={'item_id': item_id})
             return Response({'success': True})
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -698,6 +740,8 @@ class PlayerViewSet(viewsets.ModelViewSet):
         }
         try:
             data = client.update_slot_item(slot_id, item_id, update_data)
+            from deploy.audit import log_action
+            log_action(request, 'update_item', 'schedule_slot', target_id=slot_id, target_name=player.name, details={'item_id': item_id, **update_data})
             return Response({'success': True, 'item': data})
         except PlayerConnectionError as exc:
             msg, code = _format_player_error(exc)
@@ -791,7 +835,9 @@ class PlayerViewSet(viewsets.ModelViewSet):
         current_ver_label = parts[0] if len(parts) > 1 else ''
         current_sha = parts[-1] if '@' in current_version else ''
 
-        latest = _get_latest_player_version()
+        # Select tag suffix based on player device_type
+        dt = player.device_type if player.device_type in ('pi4', 'pi5') else 'pi4'
+        latest = _get_latest_player_version(device_type=dt)
         latest_sha = latest.get('sha', '')
         latest_version = latest.get('version', '')
 
@@ -819,12 +865,103 @@ class PlayerViewSet(viewsets.ModelViewSet):
         client = self._get_client(player)
         try:
             result = client.trigger_update()
+            from deploy.audit import log_action
+            log_action(request, 'trigger_update', 'player', target_id=player.id, target_name=player.name)
             return Response(result)
         except PlayerConnectionError as exc:
             return Response(
                 {'error': str(exc)},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+
+
+    # ── CEC TV control ──
+
+    @action(detail=True, methods=['get'], url_path='cec-status')
+    def cec_status(self, request, pk=None):
+        """Get CEC availability and TV power state from the player."""
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            return Response(client.get_cec_status())
+        except PlayerConnectionError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+    @action(detail=True, methods=['post'], url_path='cec-standby')
+    def cec_standby(self, request, pk=None):
+        """Send TV to standby via HDMI-CEC."""
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            result = client.cec_standby()
+            from deploy.audit import log_action
+            log_action(request, 'cec_standby', 'player', target_id=player.id, target_name=player.name)
+            return Response(result)
+        except PlayerConnectionError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+    @action(detail=True, methods=['post'], url_path='cec-wake')
+    def cec_wake(self, request, pk=None):
+        """Wake TV via HDMI-CEC."""
+        from deploy.audit import log_action
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            result = client.cec_wake()
+            log_action(request, 'cec_wake', 'player', target_id=player.id, target_name=player.name)
+            return Response(result)
+        except PlayerConnectionError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+    # ── IR remote control ──
+
+    @action(detail=True, methods=['get'], url_path='ir-status')
+    def ir_status(self, request, pk=None):
+        """Get IR hardware availability from the player."""
+        player = self.get_object()
+        client = self._get_client(player)
+        try:
+            return Response(client.get_ir_status())
+        except PlayerConnectionError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+    @action(detail=True, methods=['post'], url_path='ir-test')
+    def ir_test(self, request, pk=None):
+        """Send a test IR power code to the player."""
+        player = self.get_object()
+        client = self._get_client(player)
+        protocol = request.data.get('protocol', '')
+        scancode = request.data.get('scancode', '')
+        if not protocol or not scancode:
+            return Response(
+                {'error': 'protocol and scancode are required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            result = client.ir_test(protocol, scancode)
+            from deploy.audit import log_action
+            log_action(
+                request, 'ir_test', 'player',
+                target_id=player.id, target_name=player.name,
+                details={'protocol': protocol, 'scancode': scancode},
+            )
+            return Response(result)
+        except PlayerConnectionError as exc:
+            msg, http_status = _format_player_error(exc)
+            return Response({'error': msg, 'success': False}, status=http_status)
 
 
 class BulkActionView(APIView):
@@ -834,6 +971,7 @@ class BulkActionView(APIView):
     POST /api/bulk/reboot/   - Reboot multiple players.
     POST /api/bulk/shutdown/ - Shut down multiple players.
     """
+    permission_classes = [IsEditorOrReadOnly]
 
     def _execute_bulk_action(self, action_name, player_ids):
         """
@@ -898,6 +1036,9 @@ class BulkActionView(APIView):
             )
 
         results = self._execute_bulk_action(action, player_ids)
+        from deploy.audit import log_action
+        success_count = sum(1 for r in results.values() if r.get('success'))
+        log_action(request, f'bulk_{action}', 'player', details={'count': len(player_ids), 'success': success_count})
         return Response({'results': results})
 
 
@@ -967,27 +1108,35 @@ def playback_log(request):
 
 @api_view(['GET'])
 def playback_stats(request):
-    """Return total playback duration per asset_name (in seconds).
+    """Return total playback duration per asset base name (in seconds).
 
     Uses SQL LEAD() window function to compute duration between consecutive
     'started' events per player.  The last event per player is skipped
     (no way to know when it ended).
+
+    Groups by base name (without extension) so that e.g. 'video.MOV' uploaded
+    as MediaFile matches 'video.mp4' logged by the player after transcoding.
     """
     from django.db import connection
 
     sql = """
-        SELECT asset_name, SUM(dur) AS total_seconds
+        SELECT base_name, SUM(dur) AS total_seconds
         FROM (
-            SELECT asset_name,
-                   EXTRACT(EPOCH FROM
-                       LEAD(timestamp) OVER (PARTITION BY player_id ORDER BY timestamp)
-                       - timestamp
-                   ) AS dur
+            SELECT
+                CASE
+                    WHEN asset_name LIKE '%%.%%'
+                    THEN LEFT(asset_name, LENGTH(asset_name) - LENGTH(SUBSTRING(asset_name FROM '\\.[^.]*$')))
+                    ELSE asset_name
+                END AS base_name,
+                EXTRACT(EPOCH FROM
+                    LEAD(timestamp) OVER (PARTITION BY player_id ORDER BY timestamp)
+                    - timestamp
+                ) AS dur
             FROM players_playbacklog
             WHERE event = 'started'
         ) sub
         WHERE dur IS NOT NULL AND dur > 0 AND dur < 86400
-        GROUP BY asset_name
+        GROUP BY base_name
     """
     with connection.cursor() as cur:
         cur.execute(sql)
@@ -995,6 +1144,19 @@ def playback_stats(request):
 
     stats = {row[0]: round(row[1]) for row in rows}
     return Response({'stats': stats})
+
+
+INVALID_MAC = 'Unable to retrieve MAC address.'
+
+
+def _normalize_mac(raw):
+    """Lowercase + strip a MAC address; return '' if invalid/placeholder."""
+    if not raw or not isinstance(raw, str):
+        return ''
+    mac = raw.strip().lower()
+    if mac == INVALID_MAC.lower() or len(mac) != 17:
+        return ''
+    return mac
 
 
 @api_view(['POST'])
@@ -1015,6 +1177,16 @@ def register_player(request):
     info = request.data.get('info') or {}
     tailscale_ip = request.data.get('tailscale_ip') or None
 
+    # Extract MAC: from top-level field (phone-home script) or from info dict
+    mac_address = _normalize_mac(request.data.get('mac_address'))
+    if not mac_address and isinstance(info, dict):
+        mac_address = _normalize_mac(info.get('mac_address'))
+
+    # Auto-detect Tailscale IP from URL if not explicitly provided
+    if not tailscale_ip:
+        from players.serializers import _extract_tailscale_ip
+        tailscale_ip = _extract_tailscale_ip(url)
+
     if not url:
         return Response(
             {'error': 'url is required'},
@@ -1022,44 +1194,93 @@ def register_player(request):
         )
 
     now = timezone.now()
-    defaults = {
-        'name': name,
-        'is_online': True,
-        'last_seen': now,
-        'last_status': info,
-        'auto_registered': True,
-    }
-    if tailscale_ip:
-        defaults['tailscale_ip'] = tailscale_ip
-        defaults['tailscale_enabled'] = True
-    try:
-        player, created = Player.objects.get_or_create(
-            url=url,
-            defaults=defaults,
-        )
-        if not created:
+    update_fields = ['is_online', 'last_seen', 'last_status',
+                     'tailscale_ip', 'tailscale_enabled']
+
+    # --- MAC-based lookup (stable identity) ---
+    player = None
+    created = False
+
+    if mac_address:
+        player = Player.objects.filter(mac_address=mac_address).first()
+        if player:
+            # Player found by MAC — update URL if IP changed
+            if player.url != url:
+                # Remove ghost player that might hold the new URL
+                Player.objects.filter(url=url).exclude(pk=player.pk).delete()
+                player.url = url
+                update_fields.append('url')
             player.is_online = True
             player.last_seen = now
             player.last_status = info
             if tailscale_ip:
                 player.tailscale_ip = tailscale_ip
                 player.tailscale_enabled = True
-            player.save(update_fields=['is_online', 'last_seen', 'last_status',
-                                       'tailscale_ip', 'tailscale_enabled'])
-    except IntegrityError:
-        # Concurrent create hit unique(url) — retry as update
-        player = Player.objects.filter(url=url).first()
-        if player:
-            player.is_online = True
-            player.last_seen = now
-            player.last_status = info
-            player.save(update_fields=['is_online', 'last_seen', 'last_status'])
-            created = False
-        else:
-            return Response(
-                {'error': 'Registration conflict, please retry'},
-                status=status.HTTP_409_CONFLICT,
+            player.save(update_fields=update_fields)
+            logger.info('Player %s identified by MAC %s (url=%s)', player.name, mac_address, url)
+
+    # --- Fallback: URL-based lookup (old mechanism) ---
+    if player is None:
+        defaults = {
+            'name': name,
+            'is_online': True,
+            'last_seen': now,
+            'last_status': info,
+            'auto_registered': True,
+        }
+        if mac_address:
+            defaults['mac_address'] = mac_address
+        if tailscale_ip:
+            defaults['tailscale_ip'] = tailscale_ip
+            defaults['tailscale_enabled'] = True
+        try:
+            player, created = Player.objects.get_or_create(
+                url=url,
+                defaults=defaults,
             )
+            if not created:
+                player.is_online = True
+                player.last_seen = now
+                player.last_status = info
+                if mac_address and not player.mac_address:
+                    player.mac_address = mac_address
+                    update_fields.append('mac_address')
+                if tailscale_ip:
+                    player.tailscale_ip = tailscale_ip
+                    player.tailscale_enabled = True
+                player.save(update_fields=update_fields)
+        except IntegrityError:
+            # Concurrent create hit unique(url) — retry as update
+            player = Player.objects.filter(url=url).first()
+            if player:
+                player.is_online = True
+                player.last_seen = now
+                player.last_status = info
+                player.save(update_fields=['is_online', 'last_seen', 'last_status'])
+                created = False
+            else:
+                return Response(
+                    {'error': 'Registration conflict, please retry'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+    # Auto-detect device_type from info payload
+    if isinstance(info, dict) and player.device_type in ('unknown', ''):
+        device_model = info.get('device_model', '')
+        device_type_env = info.get('device_type', '')
+        if 'Raspberry Pi 5' in device_model or 'Compute Module 5' in device_model or device_type_env == 'pi5':
+            player.device_type = 'pi5'
+            player.save(update_fields=['device_type'])
+        elif 'Raspberry Pi 4' in device_model or 'Compute Module 4' in device_model or device_type_env == 'pi4':
+            player.device_type = 'pi4'
+            player.save(update_fields=['device_type'])
+
+    # Set default SSH credentials if not yet configured
+    if not player.username and not player.password:
+        ssh_user = request.data.get('ssh_user') or info.get('host_user') or 'pi'
+        player.username = ssh_user
+        player.set_password('258456')
+        player.save(update_fields=['username', 'password'])
 
     if created:
         return Response({'status': 'created', 'id': str(player.id)}, status=status.HTTP_201_CREATED)
@@ -1100,7 +1321,7 @@ def install_phonehome(request):
     token = getattr(settings, 'PLAYER_REGISTER_TOKEN', '')
     auth_header_line = ''
     if token:
-        auth_header_line = f'\n  -H "Authorization: Bearer {token}" \\\\'
+        auth_header_line = f'\n  -H "Authorization: Bearer {token}" \\'
 
     script = f'''#!/bin/bash
 set -e
@@ -1115,6 +1336,16 @@ URL="http://$(hostname -I | awk '{{print $1}}')"
 NAME="$(hostname)"
 INFO=$(curl -sf http://localhost/api/v2/info 2>/dev/null || echo '{{}}')
 
+# Detect hardware MAC address (prefer wired, then wireless)
+MAC=""
+for iface in eth0 end0 wlan0; do
+  [ -f "/sys/class/net/$iface/address" ] && MAC=$(cat "/sys/class/net/$iface/address") && break
+done
+MAC_FIELD=""
+if [ -n "$MAC" ]; then
+  MAC_FIELD=",\\"mac_address\\":\\"$MAC\\""
+fi
+
 # Detect Tailscale IP if available
 TS_IP=""
 if command -v tailscale >/dev/null 2>&1; then
@@ -1127,7 +1358,7 @@ fi
 
 curl -sf -X POST "${{SERVER}}/api/players/register/" \\
   -H "Content-Type: application/json" \\{auth_header_line}
-  -d "{{\\"url\\":\\"${{URL}}\\",\\"name\\":\\"${{NAME}}\\",\\"info\\":${{INFO}}$TS_FIELD}}"
+  -d "{{\\"url\\":\\"${{URL}}\\",\\"name\\":\\"${{NAME}}\\",\\"info\\":${{INFO}}$MAC_FIELD$TS_FIELD}}"
 SCRIPT
 chmod +x /usr/local/bin/anthias-phonehome.sh
 

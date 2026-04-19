@@ -15,7 +15,16 @@
     "groups": "Groupes",
     "noPlayers": "Aucun lecteur enregistré",
     "noPlayersDesc": "Ajoutez votre premier lecteur Anthias pour commencer.",
-    "addPlayer": "Ajouter un lecteur"
+    "addPlayer": "Ajouter un lecteur",
+    "serverTelemetry": "Télémétrie du serveur",
+    "cpu": "CPU",
+    "memory": "Mémoire",
+    "disk": "Disque",
+    "uptime": "Temps de fonctionnement",
+    "hostname": "Nom d'hôte",
+    "version": "Version",
+    "temp": "Température",
+    "cores": "cœurs"
   },
   "players": {
     "title": "Lecteurs",
@@ -58,7 +67,14 @@
     "liveViewStop": "Capture",
     "liveBadge": "LIVE",
     "featureNotSupported": "Cette fonctionnalité n'est pas prise en charge sur ce lecteur",
-    "screenshotNotSupported": "Capture d'écran non disponible pour ce lecteur"
+    "screenshotNotSupported": "Capture d'écran non disponible pour ce lecteur",
+    "macAddress": "MAC",
+    "monitor": "Moniteur",
+    "monitorOn": "Allumé",
+    "monitorOff": "Éteint",
+    "cecNotAvailable": "CEC indisponible",
+    "monitorStandbySent": "Moniteur éteint",
+    "monitorWakeSent": "Moniteur allumé"
   },
   "groups": {
     "title": "Groupes",
@@ -313,6 +329,8 @@
     "deselectAll": "Tout désélectionner",
     "addingProgress": "Ajout {{current}}/{{total}}...",
     "deployAndAdd": "Déployer et ajouter",
+    "addedReport": "Ajoutés : {{added}}, réutilisés : {{skipped}}",
+    "deploying": "Déploiement...",
     "chooseSlotType": "Choisir le type de créneau",
     "slotTypeDefault": "Par défaut",
     "slotTypeDefaultDesc": "Diffusé quand aucun autre créneau n'est actif. Un seul autorisé.",
@@ -353,7 +371,8 @@
       "eventSlot": "Événement",
       "items": "éléments",
       "noSlots": "Aucun créneau horaire configuré",
-      "today": "Aujourd'hui"
+      "today": "Aujourd'hui",
+      "displayOff": "Écran éteint"
     }
   },
   "playerSettings": {
@@ -397,11 +416,13 @@
     "confirm": "Confirmer",
     "search": "Rechercher...",
     "noResults": "Aucun résultat trouvé",
-    "all": "Tout"
+    "all": "Tout",
+    "refresh": "Actualiser"
   },
   "changelog": {
     "title": "Journal des modifications",
     "subtitle": "Historique des versions et notes de publication.",
+    "current": "Actuelle",
     "changes": {
       "initialRelease": "Version initiale",
       "dashboard": "Tableau de bord avec surveillance des lecteurs",
@@ -436,7 +457,20 @@
       "forgetPlayerButton": "Bouton « Oublier le lecteur » sur la page de détail — supprimer le lecteur du gestionnaire",
       "testSuiteFix": "Suite de tests corrigée — les 28 tests passent (auth, mock og:image)",
       "cctvStreamLifecycle": "Cycle de vie des flux CCTV — ffmpeg s'arrête à la sauvegarde, redémarre à l'ouverture de l'aperçu, s'arrête à la fermeture ; les flux ne fonctionnent que quand nécessaires",
-      "provisionPlayer": "Provisionnement à distance — installation d'Anthias sur un Raspberry Pi vierge directement depuis Fleet Manager via SSH"
+      "provisionPlayer": "Provisionnement à distance — installation d'Anthias sur un Raspberry Pi vierge directement depuis Fleet Manager via SSH",
+      "cctvInternetBlock": "Flux CCTV bloqués depuis Internet (réseau local/VPN uniquement)",
+      "cctvLoginRequired": "La page CCTV nécessite maintenant une authentification (remplace le blocage IP nginx)",
+      "cctvHlsPlayback": "Les lecteurs diffusent maintenant le CCTV via vidéo HLS directe (lecture fluide au lieu de snapshots JPEG)",
+      "phonehomeMacFix": "Le script phone-home envoie maintenant l'adresse MAC et les informations de l'appareil",
+      "provisionMacDedup": "Le provisionnement identifie les lecteurs par adresse MAC pour éviter les doublons",
+      "serverTelemetry": "Tableau de bord de télémétrie serveur — CPU, mémoire, disque en temps réel avec barres de progression et actualisation automatique",
+      "cctvGridHls": "Grille CCTV : vidéo HLS en direct pour caméras RTSP avec basculement automatique vers les captures pour appareils anciens",
+      "cctvGridCpuFix": "Grille CCTV : optimisation CPU — caméras redimensionnées à la taille de cellule",
+      "cctvStreamStatusFix": "Correction de la détection du redémarrage du flux CCTV après mise à jour",
+      "cctvEditRestart": "Le flux CCTV redémarre automatiquement après modification de la configuration des caméras",
+      "cctvWebUrlAutoDetect": "Détection automatique des URL web dans la configuration CCTV — évite le crash ffmpeg avec des URL HTTP traitées comme RTSP",
+      "cctvWebSources": "Grille CCTV : pages web affichées en iframe 1920×1080, mises à l'échelle pour s'adapter aux cellules",
+      "cctvMosaicSimplify": "Éditeur de mosaïque simplifié — glisser-déplacer pour échanger les positions des caméras"
     }
   },
   "updates": {
@@ -494,7 +528,11 @@
     "noConfigsDesc": "Ajoutez une configuration pour diffuser les caméras de surveillance.",
     "noCameras": "Ajoutez au moins une caméra",
     "configName": "Nom de la configuration",
-    "configNamePlaceholder": "ex. Caméras du bureau"
+    "configNamePlaceholder": "ex. Caméras du bureau",
+    "mosaicLayout": "Disposition mosaïque",
+    "autoGrid": "Grille auto",
+    "dragSwap": "Glissez les caméras pour échanger les positions",
+    "camera": "Caméra"
   },
   "footer": {
     "copyright": "Anthias Fleet Manager"
@@ -525,6 +563,7 @@
     "installNew": "Installer nouveau",
     "installNewDesc": "Raspberry Pi vierge — nous installons tout automatiquement",
     "instructionsTitle": "Préparez votre Raspberry Pi",
+    "supportedBoards": "Cartes prises en charge",
     "instrFlash": "Flashez Raspberry Pi OS (64-bit)",
     "instrFlashDesc": "Utilisez Raspberry Pi Imager pour écrire l'OS sur une carte SD",
     "instrConnect": "Connectez le Pi au réseau et à l'alimentation",

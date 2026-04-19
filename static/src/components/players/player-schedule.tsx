@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react'
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   FaCalendarAlt,
@@ -16,11 +16,16 @@ import {
   FaFile,
   FaCheckSquare,
   FaSquare,
+  FaFolder,
+  FaFolderOpen,
+  FaVolumeUp,
+  FaVolumeMute,
+  FaVolumeOff,
 } from 'react-icons/fa'
 import Swal from 'sweetalert2'
-import { schedule as scheduleApi, players as playersApi, media as mediaApi } from '@/services/api'
+import { schedule as scheduleApi, players as playersApi, media as mediaApi, folders as foldersApi } from '@/services/api'
 import { translateApiError } from '@/utils/translateError'
-import type { ScheduleSlot, ScheduleSlotItem, ScheduleStatus, PlayerAsset, MediaFile, SlotType } from '@/types'
+import type { ScheduleSlot, ScheduleSlotItem, ScheduleStatus, PlayerAsset, MediaFile, MediaFolder, SlotType } from '@/types'
 
 const ALL_DAYS = [1, 2, 3, 4, 5, 6, 7]
 
@@ -59,6 +64,10 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
   // Inline duration editing
   const [editingDuration, setEditingDuration] = useState<{ slotId: string; itemId: string } | null>(null)
   const [editDurationValue, setEditDurationValue] = useState('')
+
+  // Inline volume editing
+  const [editingVolume, setEditingVolume] = useState<{ slotId: string; itemId: string } | null>(null)
+  const [editVolumeValue, setEditVolumeValue] = useState('')
 
   // Modals
   const [showSlotModal, setShowSlotModal] = useState(false)
@@ -106,6 +115,11 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
     fetchData()
   }, [fetchData])
 
+  // Notify parent when slots change (for timeline sync)
+  useEffect(() => {
+    onSlotsLoaded?.(slots)
+  }, [slots, onSlotsLoaded])
+
   // Load media files for thumbnails
   useEffect(() => {
     mediaApi.list().then(files => setMediaFiles(files)).catch(() => {})
@@ -120,6 +134,7 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
       .join(', ')
 
   const formatDuration = (sec: number) => {
+    if (sec === 0) return '∞'
     if (sec < 60) return `${sec}s`
     const m = Math.floor(sec / 60)
     const s = sec % 60
@@ -151,7 +166,7 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
     if (!result.isConfirmed) return
     try {
       await scheduleApi.deleteSlot(playerId, slot.slot_id)
-      fetchData()
+      setSlots(prev => prev.filter(s => s.slot_id !== slot.slot_id))
     } catch {
       Swal.fire(t('common.error'), t('schedule.failed'), 'error')
     }
@@ -183,7 +198,11 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
     if (!result.isConfirmed) return
     try {
       await scheduleApi.removeItem(playerId, slot.slot_id, item.item_id)
-      fetchData()
+      setSlots(prev => prev.map(s =>
+        s.slot_id === slot.slot_id
+          ? { ...s, items: s.items.filter(i => i.item_id !== item.item_id) }
+          : s
+      ))
     } catch {
       Swal.fire(t('common.error'), t('schedule.failed'), 'error')
     }
@@ -202,7 +221,7 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
 
   const handleDurationSave = async (slot: ScheduleSlot, item: ScheduleSlotItem) => {
     const val = parseInt(editDurationValue, 10)
-    if (isNaN(val) || val < 1) {
+    if (isNaN(val) || val < 0) {
       setEditingDuration(null)
       return
     }
@@ -213,6 +232,47 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
       Swal.fire(t('common.error'), t('schedule.failed'), 'error')
     }
     setEditingDuration(null)
+  }
+
+  const handleVolumeClick = (slot: ScheduleSlot, item: ScheduleSlotItem) => {
+    setEditingVolume({ slotId: slot.slot_id, itemId: item.item_id })
+    setEditVolumeValue(item.volume !== null && item.volume !== undefined ? String(item.volume) : '')
+  }
+
+  const updateItemInSlots = (slotId: string, itemId: string, patch: Partial<ScheduleSlotItem>) => {
+    setSlots(prev => prev.map(s =>
+      s.slot_id === slotId
+        ? { ...s, items: s.items.map(i => i.item_id === itemId ? { ...i, ...patch } : i) }
+        : s
+    ))
+  }
+
+  const handleVolumeSave = async (slot: ScheduleSlot, item: ScheduleSlotItem) => {
+    const raw = editVolumeValue.trim()
+    const newVolume = raw === '' ? null : parseInt(raw, 10)
+    if (newVolume !== null && (isNaN(newVolume) || newVolume < 0 || newVolume > 100)) {
+      setEditingVolume(null)
+      return
+    }
+    setEditingVolume(null)
+    updateItemInSlots(slot.slot_id, item.item_id, { volume: newVolume })
+    try {
+      await scheduleApi.updateItem(playerId, slot.slot_id, item.item_id, { volume: newVolume })
+    } catch {
+      updateItemInSlots(slot.slot_id, item.item_id, { volume: item.volume })
+      Swal.fire(t('common.error'), t('schedule.failed'), 'error')
+    }
+  }
+
+  const handleMuteToggle = async (slot: ScheduleSlot, item: ScheduleSlotItem) => {
+    const newMute = !item.mute
+    updateItemInSlots(slot.slot_id, item.item_id, { mute: newMute })
+    try {
+      await scheduleApi.updateItem(playerId, slot.slot_id, item.item_id, { mute: newMute })
+    } catch {
+      updateItemInSlots(slot.slot_id, item.item_id, { mute: item.mute })
+      Swal.fire(t('common.error'), t('schedule.failed'), 'error')
+    }
   }
 
   // ── Thumbnail helper ──
@@ -306,6 +366,7 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
                 <th>{t('assets.name')}</th>
                 <th style={{ width: '80px' }}>{t('schedule.type')}</th>
                 <th style={{ width: '100px' }}>{t('assets.duration')}</th>
+                <th style={{ width: '110px' }}>{t('schedule.volume')}</th>
                 <th style={{ width: '50px' }}></th>
               </tr>
             </thead>
@@ -346,20 +407,28 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
                     </td>
                     <td>
                       {editingDuration?.slotId === slot.slot_id && editingDuration?.itemId === item.item_id ? (
-                        <input
-                          type="number"
-                          min="1"
-                          className="form-control form-control-sm"
-                          style={{ width: '80px' }}
-                          value={editDurationValue}
-                          onChange={(e) => setEditDurationValue(e.target.value)}
-                          onBlur={() => handleDurationSave(slot, item)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleDurationSave(slot, item)
-                            if (e.key === 'Escape') setEditingDuration(null)
-                          }}
-                          autoFocus
-                        />
+                        <div className="d-flex align-items-center gap-1">
+                          <input
+                            type="number"
+                            min="0"
+                            className="form-control form-control-sm"
+                            style={{ width: '80px' }}
+                            value={editDurationValue}
+                            onChange={(e) => setEditDurationValue(e.target.value)}
+                            onBlur={() => handleDurationSave(slot, item)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleDurationSave(slot, item)
+                              if (e.key === 'Escape') setEditingDuration(null)
+                            }}
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-outline-secondary btn-sm"
+                            title={t('schedule.infinite')}
+                            onMouseDown={(e) => { e.preventDefault(); setEditDurationValue('0') }}
+                          >∞</button>
+                        </div>
                       ) : (
                         <span
                           style={{ cursor: 'pointer', borderBottom: '1px dashed var(--bs-gray-400)' }}
@@ -372,6 +441,44 @@ export const PlayerSchedule = ({ playerId, isOnline, onScheduleChange, onSlotsLo
                           )}
                         </span>
                       )}
+                    </td>
+                    <td>
+                      <div className="d-flex align-items-center gap-1">
+                        <button
+                          className="btn btn-sm btn-link p-0"
+                          onClick={() => handleMuteToggle(slot, item)}
+                          title={item.mute ? t('schedule.unmute') : t('schedule.mute')}
+                          style={{ fontSize: '0.9rem', color: item.mute ? 'var(--bs-danger)' : item.volume !== null && item.volume !== undefined ? 'var(--bs-success)' : 'var(--bs-secondary)' }}
+                        >
+                          {item.mute ? <FaVolumeMute /> : item.volume !== null && item.volume !== undefined ? <FaVolumeUp /> : <FaVolumeOff />}
+                        </button>
+                        {editingVolume?.slotId === slot.slot_id && editingVolume?.itemId === item.item_id ? (
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            className="form-control form-control-sm"
+                            style={{ width: '60px' }}
+                            value={editVolumeValue}
+                            onChange={(e) => setEditVolumeValue(e.target.value)}
+                            onBlur={() => handleVolumeSave(slot, item)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleVolumeSave(slot, item)
+                              if (e.key === 'Escape') setEditingVolume(null)
+                            }}
+                            autoFocus
+                            placeholder="—"
+                          />
+                        ) : (
+                          <span
+                            style={{ cursor: 'pointer', borderBottom: '1px dashed var(--bs-gray-400)', opacity: item.mute ? 0.5 : 1 }}
+                            onClick={() => handleVolumeClick(slot, item)}
+                            title={t('schedule.clickToEditVolume')}
+                          >
+                            {item.volume !== null && item.volume !== undefined ? `${item.volume}%` : '—'}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <button
@@ -1031,6 +1138,7 @@ const AddItemModal = ({
 
   // Assets tab state
   const [assets, setAssets] = useState<PlayerAsset[]>([])
+  const [allPlayerAssets, setAllPlayerAssets] = useState<PlayerAsset[]>([])
   const [loadingAssets, setLoadingAssets] = useState(true)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [submitting, setSubmitting] = useState(false)
@@ -1041,9 +1149,8 @@ const AddItemModal = ({
   const [loadingLibrary, setLoadingLibrary] = useState(false)
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set())
   const [deployProgress, setDeployProgress] = useState({ current: 0, total: 0 })
-
-  // Duration override for new items
-  const [itemDuration, setItemDuration] = useState('10')
+  const [libraryFolders, setLibraryFolders] = useState<MediaFolder[]>([])
+  const [activeFolder, setActiveFolder] = useState<string | null>(null)
 
   const findMediaForAsset = useCallback((asset: PlayerAsset): MediaFile | null => {
     return mediaFiles.find(f => f.name === asset.name) || null
@@ -1053,6 +1160,7 @@ const AddItemModal = ({
     const load = async () => {
       try {
         const data = await playersApi.getAssets(playerId)
+        setAllPlayerAssets(data)
         const existingIds = new Set(slot.items.map((i) => i.asset_id))
         setAssets(data.filter((a) => !existingIds.has(a.asset_id)))
       } catch {
@@ -1064,14 +1172,16 @@ const AddItemModal = ({
     load()
   }, [playerId, slot])
 
-  // Load library files when switching to library tab
+  // Load library files and folders when switching to library tab
   useEffect(() => {
     if (activeTab === 'library' && libraryFiles.length === 0 && !loadingLibrary) {
       setLoadingLibrary(true)
-      mediaApi.list().then(files => {
+      Promise.all([
+        mediaApi.list().catch(() => [] as MediaFile[]),
+        foldersApi.list().catch(() => [] as MediaFolder[]),
+      ]).then(([files, folders]) => {
         setLibraryFiles(files)
-      }).catch(() => {
-        setLibraryFiles([])
+        setLibraryFolders(folders)
       }).finally(() => {
         setLoadingLibrary(false)
       })
@@ -1106,8 +1216,14 @@ const AddItemModal = ({
     })
   }
 
+  const filteredLibraryFiles = useMemo(() => {
+    if (activeFolder === null) return libraryFiles
+    if (activeFolder === 'none') return libraryFiles.filter(f => !f.folder)
+    return libraryFiles.filter(f => f.folder === activeFolder)
+  }, [libraryFiles, activeFolder])
+
   const selectAllFiles = () => {
-    setSelectedFileIds(new Set(libraryFiles.map(f => f.id)))
+    setSelectedFileIds(new Set(filteredLibraryFiles.map(f => f.id)))
   }
 
   const deselectAllFiles = () => {
@@ -1120,18 +1236,12 @@ const AddItemModal = ({
     setSubmitting(true)
     const ids = Array.from(selectedIds)
     setAddProgress({ current: 0, total: ids.length })
-    const durVal = parseInt(itemDuration, 10)
-    const durOverride = !isNaN(durVal) && durVal > 0 ? durVal : null
 
     try {
       for (let i = 0; i < ids.length; i++) {
         setAddProgress({ current: i + 1, total: ids.length })
-        const asset = assets.find(a => a.asset_id === ids[i])
-        const mt = asset?.mimetype?.toLowerCase() || ''
-        const isVideo = mt === 'video'
         await scheduleApi.addItem(playerId, slot.slot_id, {
           asset_id: ids[i],
-          ...(!isVideo && durOverride ? { duration_override: durOverride } : {}),
         })
       }
       Swal.fire({ title: t('common.success'), icon: 'success', timer: 2000, showConfirmButton: false })
@@ -1144,32 +1254,51 @@ const AddItemModal = ({
     }
   }
 
-  // Submit files (from library — deploy then add)
+  // Submit files (from library — deploy then add, reuse existing assets)
   const handleSubmitLibrary = async () => {
     if (selectedFileIds.size === 0) return
     setSubmitting(true)
     const fileIds = Array.from(selectedFileIds)
     setDeployProgress({ current: 0, total: fileIds.length })
-    const durVal = parseInt(itemDuration, 10)
-    const durOverride = !isNaN(durVal) && durVal > 0 ? durVal : null
+    let deployed = 0
+    let reused = 0
 
     try {
       for (let i = 0; i < fileIds.length; i++) {
         setDeployProgress({ current: i + 1, total: fileIds.length })
         const file = libraryFiles.find(f => f.id === fileIds[i])
-        const ft = file?.file_type?.toLowerCase() || ''
-        const isVideo = ft === 'video'
-        const result = await playersApi.deployContent(playerId, fileIds[i])
-        // Backend returns { success: true, asset: { asset_id: "..." } }
-        const assetId = (result as unknown as { asset?: { asset_id?: string } })?.asset?.asset_id
-        if (assetId) {
+        if (!file) continue
+
+        // Check if asset with same name already exists on player
+        const existing = allPlayerAssets.find(a => a.name === file.name)
+        if (existing) {
+          // Reuse existing asset — skip deploy
           await scheduleApi.addItem(playerId, slot.slot_id, {
-            asset_id: assetId,
-            ...(!isVideo && durOverride ? { duration_override: durOverride } : {}),
+            asset_id: existing.asset_id,
           })
+          reused++
+        } else {
+          const result = await playersApi.deployContent(playerId, fileIds[i])
+          const assetId = (result as unknown as { asset?: { asset_id?: string } })?.asset?.asset_id
+          if (assetId) {
+            await scheduleApi.addItem(playerId, slot.slot_id, {
+              asset_id: assetId,
+            })
+            deployed++
+          }
         }
       }
-      Swal.fire({ title: t('common.success'), icon: 'success', timer: 2000, showConfirmButton: false })
+      if (reused > 0) {
+        Swal.fire({
+          title: t('common.success'),
+          text: t('schedule.addedReport', { added: deployed, skipped: reused }),
+          icon: 'success',
+          timer: 3000,
+          showConfirmButton: false,
+        })
+      } else {
+        Swal.fire({ title: t('common.success'), icon: 'success', timer: 2000, showConfirmButton: false })
+      }
       onAdded()
     } catch (err: unknown) {
       Swal.fire(t('common.error'), translateApiError(err instanceof Error ? err.message : String(err), t), 'error')
@@ -1384,8 +1513,74 @@ const AddItemModal = ({
                         </button>
                       </div>
                     </div>
+                    {/* Folder icons */}
+                    {libraryFolders.length > 0 && (
+                      <div className="d-flex flex-wrap gap-2 mb-2 align-items-start">
+                        <div
+                          className="text-center"
+                          style={{
+                            width: '72px',
+                            cursor: 'pointer',
+                            padding: '4px 2px',
+                            borderRadius: '6px',
+                            border: activeFolder === null ? '2px solid var(--bs-primary)' : '2px solid transparent',
+                            background: activeFolder === null ? 'var(--bs-primary-bg-subtle)' : 'transparent',
+                            transition: 'all 0.15s',
+                          }}
+                          onClick={() => { setActiveFolder(null); setSelectedFileIds(new Set()) }}
+                        >
+                          <FaFolder style={{ fontSize: '1.6rem', color: 'var(--bs-secondary)' }} />
+                          <div style={{ fontSize: '0.65rem', lineHeight: '1.2' }}>{t('common.all')}</div>
+                        </div>
+                        <div
+                          className="text-center"
+                          style={{
+                            width: '72px',
+                            cursor: 'pointer',
+                            padding: '4px 2px',
+                            borderRadius: '6px',
+                            border: activeFolder === 'none' ? '2px solid var(--bs-primary)' : '2px solid transparent',
+                            background: activeFolder === 'none' ? 'var(--bs-primary-bg-subtle)' : 'transparent',
+                            transition: 'all 0.15s',
+                          }}
+                          onClick={() => { setActiveFolder('none'); setSelectedFileIds(new Set()) }}
+                        >
+                          <FaFolder style={{ fontSize: '1.6rem', color: 'var(--bs-secondary)' }} />
+                          <div style={{ fontSize: '0.65rem', lineHeight: '1.2' }}>{t('content.noFolder')}</div>
+                        </div>
+                        {libraryFolders.map((folder) => (
+                          <div
+                            key={folder.id}
+                            className="text-center"
+                            style={{
+                              width: '72px',
+                              cursor: 'pointer',
+                              padding: '4px 2px',
+                              borderRadius: '6px',
+                              border: activeFolder === folder.id ? '2px solid var(--bs-primary)' : '2px solid transparent',
+                              background: activeFolder === folder.id ? 'var(--bs-primary-bg-subtle)' : 'transparent',
+                              transition: 'all 0.15s',
+                            }}
+                            onClick={() => { setActiveFolder(activeFolder === folder.id ? null : folder.id); setSelectedFileIds(new Set()) }}
+                            title={`${folder.name} (${folder.file_count})`}
+                          >
+                            {activeFolder === folder.id ? (
+                              <FaFolderOpen style={{ fontSize: '1.6rem', color: '#ffc107' }} />
+                            ) : (
+                              <FaFolder style={{ fontSize: '1.6rem', color: '#ffc107' }} />
+                            )}
+                            <div
+                              style={{ fontSize: '0.65rem', lineHeight: '1.2', wordBreak: 'break-word', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                            >
+                              {folder.name}
+                            </div>
+                            <small className="text-muted" style={{ fontSize: '0.55rem' }}>{folder.file_count}</small>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="row g-2" style={{ maxHeight: '400px', overflowY: 'auto' }}>
-                      {libraryFiles.map((file) => {
+                      {filteredLibraryFiles.map((file) => {
                         const isSelected = selectedFileIds.has(file.id)
                         return (
                           <div key={file.id} className="col-4 col-md-3 col-lg-2">
@@ -1438,34 +1633,23 @@ const AddItemModal = ({
 
           </div>
           <div className="modal-footer">
-            {/* Duration input */}
-            <div className="d-flex align-items-center gap-2 me-auto">
-              <label className="form-label mb-0 fw-semibold text-nowrap" style={{ fontSize: '0.85rem' }}>
-                {t('assets.duration')}:
-              </label>
-              <div className="input-group input-group-sm" style={{ width: '120px' }}>
-                <input
-                  type="number"
-                  className="form-control"
-                  min="1"
-                  value={itemDuration}
-                  onChange={(e) => setItemDuration(e.target.value)}
-                  disabled={submitting}
-                />
-                <span className="input-group-text">{t('assets.sec')}</span>
+            {/* Progress bar */}
+            {submitting && (addProgress.total > 0 || deployProgress.total > 0) && (
+              <div className="d-flex align-items-center gap-2 me-auto" style={{ flex: 1 }}>
+                <div className="progress" style={{ height: '6px', flex: 1 }}>
+                  <div
+                    className="progress-bar bg-primary"
+                    style={{
+                      width: `${Math.round(((addProgress.current || deployProgress.current) / (addProgress.total || deployProgress.total)) * 100)}%`,
+                      transition: 'width 0.3s',
+                    }}
+                  />
+                </div>
+                <span className="text-muted small text-nowrap">
+                  {addProgress.current || deployProgress.current} / {addProgress.total || deployProgress.total}
+                </span>
               </div>
-              {/* Progress indicator */}
-              {submitting && addProgress.total > 0 && (
-                <span className="text-muted ms-2">
-                  {t('schedule.addingProgress', { current: addProgress.current, total: addProgress.total })}
-                </span>
-              )}
-              {submitting && deployProgress.total > 0 && (
-                <span className="text-muted ms-2">
-                  {t('schedule.addingProgress', { current: deployProgress.current, total: deployProgress.total })}
-                </span>
-              )}
-            </div>
+            )}
             <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>
               {t('common.cancel')}
             </button>

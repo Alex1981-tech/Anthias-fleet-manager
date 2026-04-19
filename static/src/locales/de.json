@@ -15,7 +15,16 @@
     "groups": "Gruppen",
     "noPlayers": "Keine Player registriert",
     "noPlayersDesc": "Registrieren Sie Ihren ersten Anthias Player, um zu beginnen.",
-    "addPlayer": "Player hinzufügen"
+    "addPlayer": "Player hinzufügen",
+    "serverTelemetry": "Server-Telemetrie",
+    "cpu": "CPU",
+    "memory": "Speicher",
+    "disk": "Festplatte",
+    "uptime": "Betriebszeit",
+    "hostname": "Hostname",
+    "version": "Version",
+    "temp": "Temperatur",
+    "cores": "Kerne"
   },
   "players": {
     "title": "Player",
@@ -58,7 +67,14 @@
     "liveViewStop": "Screenshot",
     "liveBadge": "LIVE",
     "featureNotSupported": "Diese Funktion wird auf diesem Player nicht unterstützt",
-    "screenshotNotSupported": "Bildschirmfoto für diesen Player nicht verfügbar"
+    "screenshotNotSupported": "Bildschirmfoto für diesen Player nicht verfügbar",
+    "macAddress": "MAC",
+    "monitor": "Monitor",
+    "monitorOn": "Ein",
+    "monitorOff": "Aus",
+    "cecNotAvailable": "CEC nicht verfügbar",
+    "monitorStandbySent": "Monitor ausgeschaltet",
+    "monitorWakeSent": "Monitor eingeschaltet"
   },
   "groups": {
     "title": "Gruppen",
@@ -313,6 +329,8 @@
     "deselectAll": "Alle abwählen",
     "addingProgress": "Hinzufügen {{current}}/{{total}}...",
     "deployAndAdd": "Verteilen & Hinzufügen",
+    "addedReport": "Hinzugefügt: {{added}}, wiederverwendet: {{skipped}}",
+    "deploying": "Wird verteilt...",
     "chooseSlotType": "Zeitfenstertyp wählen",
     "slotTypeDefault": "Standard",
     "slotTypeDefaultDesc": "Wird abgespielt, wenn kein anderes Zeitfenster aktiv ist. Nur eines erlaubt.",
@@ -353,7 +371,8 @@
       "eventSlot": "Ereignis",
       "items": "Einträge",
       "noSlots": "Keine Zeitfenster konfiguriert",
-      "today": "Heute"
+      "today": "Heute",
+      "displayOff": "Display aus"
     }
   },
   "playerSettings": {
@@ -397,11 +416,13 @@
     "confirm": "Bestätigen",
     "search": "Suchen...",
     "noResults": "Keine Ergebnisse gefunden",
-    "all": "Alle"
+    "all": "Alle",
+    "refresh": "Aktualisieren"
   },
   "changelog": {
     "title": "Änderungsprotokoll",
     "subtitle": "Versionshistorie und Versionshinweise.",
+    "current": "Aktuell",
     "changes": {
       "initialRelease": "Erstveröffentlichung",
       "dashboard": "Dashboard mit Player-Überwachung",
@@ -436,7 +457,20 @@
       "forgetPlayerButton": "Schaltfläche «Player vergessen» auf der Detailseite — Player aus dem Manager entfernen",
       "testSuiteFix": "Testsuite behoben — alle 28 Tests bestehen (Auth, og:image Mock)",
       "cctvStreamLifecycle": "CCTV-Stream-Lebenszyklus — ffmpeg stoppt beim Speichern, startet bei Vorschau, stoppt beim Schließen; Streams laufen nur wenn nötig",
-      "provisionPlayer": "Remote-Provisioning — Anthias auf einem neuen Raspberry Pi direkt aus Fleet Manager per SSH installieren"
+      "provisionPlayer": "Remote-Provisioning — Anthias auf einem neuen Raspberry Pi direkt aus Fleet Manager per SSH installieren",
+      "cctvInternetBlock": "CCTV-Streams vom Internet blockiert (nur lokales Netzwerk/VPN)",
+      "cctvLoginRequired": "CCTV-Seite erfordert jetzt Authentifizierung (ersetzt nginx-IP-Blockierung)",
+      "cctvHlsPlayback": "Player streamen CCTV jetzt über direktes HLS-Video (flüssige Wiedergabe statt JPEG-Snapshots)",
+      "phonehomeMacFix": "Phone-Home-Skript sendet jetzt MAC-Adresse und Geräteinformationen",
+      "provisionMacDedup": "Provisionierung identifiziert Player anhand der MAC-Adresse zur Vermeidung von Duplikaten",
+      "serverTelemetry": "Server-Telemetrie-Dashboard — Live-CPU, Arbeitsspeicher, Festplattennutzung mit Fortschrittsbalken und automatischer Aktualisierung",
+      "cctvGridHls": "CCTV-Raster: HLS-Livevideo für RTSP-Kameras mit automatischem Snapshot-Fallback für ältere Geräte",
+      "cctvGridCpuFix": "CCTV-Raster: CPU-Optimierung — Kameras auf Zellgröße skaliert",
+      "cctvStreamStatusFix": "CCTV-Stream-Neustart-Erkennung nach Container-Update behoben",
+      "cctvEditRestart": "CCTV-Stream startet automatisch nach Bearbeitung der Kamerakonfiguration neu",
+      "cctvWebUrlAutoDetect": "Automatische Erkennung von Web-URLs in CCTV-Konfiguration — verhindert ffmpeg-Absturz bei HTTP-URLs als RTSP",
+      "cctvWebSources": "CCTV-Raster: Webseiten werden im iframe mit 1920×1080 gerendert und auf Zellengröße skaliert",
+      "cctvMosaicSimplify": "Vereinfachter Mosaik-Editor — Drag-and-Drop zum Tauschen der Kamerapositionen"
     }
   },
   "updates": {
@@ -494,7 +528,11 @@
     "noConfigsDesc": "Fügen Sie eine Konfiguration hinzu um Überwachungskameras zu streamen.",
     "noCameras": "Mindestens eine Kamera hinzufügen",
     "configName": "Konfigurationsname",
-    "configNamePlaceholder": "z.B. Büro-Kameras"
+    "configNamePlaceholder": "z.B. Büro-Kameras",
+    "mosaicLayout": "Mosaik-Layout",
+    "autoGrid": "Auto-Raster",
+    "dragSwap": "Kameras ziehen, um Positionen zu tauschen",
+    "camera": "Kamera"
   },
   "footer": {
     "copyright": "Anthias Fleet Manager"
@@ -525,6 +563,7 @@
     "installNew": "Neuen installieren",
     "installNewDesc": "Frischer Raspberry Pi — wir installieren alles automatisch",
     "instructionsTitle": "Bereiten Sie Ihren Raspberry Pi vor",
+    "supportedBoards": "Unterstützte Boards",
     "instrFlash": "Raspberry Pi OS (64-bit) flashen",
     "instrFlashDesc": "Verwenden Sie Raspberry Pi Imager zum Schreiben des OS auf eine SD-Karte",
     "instrConnect": "Pi mit Netzwerk und Strom verbinden",
